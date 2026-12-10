@@ -1,0 +1,286 @@
+// Classic stacked trace view (LFP, population firing rate, running, pupil,
+// stimulus, task events), one uPlot chart per row, all sharing the time cursor.
+
+import uPlot from "uplot";
+import { bisect, fmtNum, h, niceNumber } from "./util.js";
+
+const PALETTE = ["#4e9be6", "#ff9a3c", "#59c15a", "#ef5b5b", "#b28ae0", "#c4876e", "#f08ccd", "#c7cc4a", "#3fd1e0", "#a0a0a0"];
+const AXIS = "#8693a6", GRID = "#1e2838";
+
+export class TracePanel {
+  constructor(container, { onSeek, onZoom } = {}) {
+    this.container = container;
+    this.onSeek = onSeek;
+    this.onZoom = onZoom;
+    this.rows = [];      // [{spec, plot, el}]
+    this.buffer = null;
+    this.window = [0, 2];
+    this.time = 0;
+    this.settings = null;
+    new ResizeObserver(() => this._resize()).observe(container);
+    container.addEventListener("wheel", (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      this.onZoom?.(e.deltaY > 0 ? 1.25 : 0.8);
+    }, { passive: false });
+  }
+
+  // specs: [{key, kind, label, color, unit, note}]
+  setRows(specs, settings) {
+    this.settings = settings;
+    const sig = JSON.stringify(specs.map((s) => [s.key, s.label, s.note, s.color])) + settings.traceHeight;
+    if (sig === this._sig) { this._refreshData(); return; }
+    this._sig = sig;
+    for (const r of this.rows) r.plot?.destroy();
+    this.container.replaceChildren();
+    this.rows = [];
+    if (!specs.length) {
+      this.container.append(h("div", { class: "trace-empty" }, "No traces to show. Pick channels in the Channels tab, or turn rows on in Settings."));
+      return;
+    }
+    specs.forEach((spec, i) => {
+      const last = i === specs.length - 1;
+      const el = h("div", { class: "trace-row" },
+        h("div", { class: "label", style: { color: spec.color } }, spec.label),
+        spec.note ? h("div", { class: "note" }, spec.note) : null);
+      this.container.append(el);
+      const row = { spec, el, yRange: null };
+      row.plot = this._makePlot(row, last);
+      el.append(row.plot.root);
+      this.rows.push(row);
+    });
+    this._refreshData();
+  }
+
+  _height(spec, last) {
+    const base = spec.kind === "stimulus" ? 34 : spec.kind === "events" ? 40 : this.settings.traceHeight;
+    return base + (last ? 24 : 0) + 18;
+  }
+
+  _makePlot(row, last) {
+    const { spec } = row;
+    const self = this;
+    const stepped = spec.kind === "stimulus";
+    const opts = {
+      width: Math.max(200, this.container.clientWidth - 12),
+      height: this._height(spec, last),
+      padding: [18, 84, 0, 14],
+      legend: { show: false },
+      cursor: {
+        x: true, y: false, points: { show: false },
+        drag: { x: false, y: false, setScale: false },
+        sync: { key: "bv-traces" },
+      },
+      scales: { x: { time: false, auto: false }, y: { auto: false } },
+      axes: [
+        {
+          stroke: AXIS, grid: { stroke: GRID, width: 1 }, ticks: { stroke: GRID, width: 1, size: last ? 4 : 0 },
+          size: last ? 24 : 0, font: "11px system-ui", values: last ? (u, vals) => vals.map((v) => fmtNum(v)) : () => [],
+        },
+        { show: false },
+      ],
+      series: [
+        {},
+        {
+          stroke: spec.color,
+          width: spec.kind === "lfp" ? 1 : 1.4,
+          fill: stepped ? spec.color + "44" : undefined,
+          paths: stepped ? uPlot.paths.stepped({ align: 1 }) : undefined,
+          points: { show: false },
+          spanGaps: false,
+        },
+      ],
+      hooks: { draw: [(u) => self._drawOverlay(u, row)] },
+    };
+    const plot = new uPlot(opts, [new Float64Array([0, 1]), new Float32Array([NaN, NaN])]);
+    // click / drag on a trace moves the time cursor
+    let dragging = false;
+    const seek = (e) => {
+      const x = e.clientX - plot.over.getBoundingClientRect().left;
+      this.onSeek?.(plot.posToVal(x, "x"));
+    };
+    plot.over.addEventListener("pointerdown", (e) => { dragging = true; plot.over.setPointerCapture(e.pointerId); seek(e); });
+    plot.over.addEventListener("pointermove", (e) => { if (dragging) seek(e); });
+    plot.over.addEventListener("pointerup", () => { dragging = false; });
+    return plot;
+  }
+
+  setBuffer(buffer) {
+    this.buffer = buffer;
+    this._refreshData();
+  }
+
+  _dataFor(spec) {
+    const b = this.buffer;
+    if (!b) return null;
+    switch (spec.kind) {
+      case "lfp": return b.lfp.get(spec.channelId) || null;
+      case "pop": return b.pop.get(spec.area) || null;
+      case "running": return b.running;
+      case "pupil": return b.pupil || null;
+      case "stimulus": {
+        if (!b.stimulusStep) {
+          const s = b.stimulus;
+          const n = s.starts.length;
+          const x = new Float64Array(n * 2 + 2), y = new Float32Array(n * 2 + 2);
+          x[0] = b.t0; y[0] = 0;
+          for (let i = 0; i < n; i++) {
+            x[1 + 2 * i] = s.starts[i]; y[1 + 2 * i] = 1;
+            x[2 + 2 * i] = s.stops[i]; y[2 + 2 * i] = 0;
+          }
+          x[n * 2 + 1] = Math.max(b.t1, x[n * 2] + 1e-6); y[n * 2 + 1] = 0;
+          // keep x increasing for uPlot
+          for (let i = 1; i < x.length; i++) if (x[i] <= x[i - 1]) x[i] = x[i - 1] + 1e-9;
+          b.stimulusStep = { t: x, y };
+        }
+        return b.stimulusStep;
+      }
+      case "events": return { t: new Float64Array([b.t0, b.t1]), y: new Float32Array([NaN, NaN]) };
+      default: return null;
+    }
+  }
+
+  _refreshData() {
+    for (const row of this.rows) {
+      const d = this._dataFor(row.spec);
+      row.data = d;
+      if (d && d.t.length > 1) row.plot.setData([d.t, d.y], false);
+      else row.plot.setData([new Float64Array([this.window[0], this.window[1]]), new Float32Array([NaN, NaN])], false);
+      row.yRange = null;
+    }
+    this._applyWindow();
+  }
+
+  setWindow(t0, t1, time) {
+    this.window = [t0, t1];
+    this.time = time;
+    this._applyWindow();
+  }
+
+  _yRange(row) {
+    const { spec, data } = row;
+    if (spec.kind === "stimulus") return [-0.08, 1.25];
+    if (spec.kind === "events") return [0, 1];
+    if (this.settings.scaleMode === "locked" && row.locked) return row.locked;
+    if (!data || data.t.length < 2) return [0, 1];
+    const [t0, t1] = this.window;
+    const a = Math.max(0, bisect(data.t, t0)), b = Math.min(data.t.length - 1, bisect(data.t, t1) + 1);
+    let lo = Infinity, hi = -Infinity;
+    for (let i = a; i <= b; i++) {
+      const v = data.y[i];
+      if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    }
+    if (!Number.isFinite(lo)) return [0, 1];
+    if (spec.kind === "pop" || spec.kind === "running") lo = Math.min(lo, 0);
+    if (spec.kind === "running") hi = Math.max(hi, this.settings.runThreshold * 1.3);
+    if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+    const pad = (hi - lo) * 0.06;
+    const r = [lo - pad, hi + pad];
+    row.locked = r;
+    return r;
+  }
+
+  _applyWindow() {
+    const [t0, t1] = this.window;
+    for (const row of this.rows) {
+      const [y0, y1] = this._yRange(row);
+      row.plot.batch(() => {
+        row.plot.setScale("x", { min: t0, max: t1 });
+        row.plot.setScale("y", { min: y0, max: y1 });
+      });
+    }
+  }
+
+  unlockScales() {
+    for (const r of this.rows) r.locked = null;
+    this._applyWindow();
+  }
+
+  _resize() {
+    const w = Math.max(200, this.container.clientWidth - 12);
+    this.rows.forEach((r, i) => r.plot.setSize({ width: w, height: this._height(r.spec, i === this.rows.length - 1) }));
+  }
+
+  // cursor line, scale bar, run threshold, events
+  _drawOverlay(u, row) {
+    const { ctx } = u;
+    const { left, top, width, height } = u.bbox;
+    const px = uPlot.pxRatio;
+    const spec = row.spec;
+    ctx.save();
+
+    if (spec.kind === "running" && this.settings.runThreshold > 0) {
+      const y = u.valToPos(this.settings.runThreshold, "y", true);
+      ctx.strokeStyle = "#ff4d4d";
+      ctx.setLineDash([2 * px, 3 * px]);
+      ctx.lineWidth = 1.5 * px;
+      ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + width, y); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    if (spec.kind === "stimulus" && this.buffer) {
+      const s = this.buffer.stimulus;
+      ctx.fillStyle = "#ffb347";
+      for (let i = 0; i < s.starts.length; i++) {
+        if (!s.is_change[i]) continue;
+        const x = u.valToPos(s.starts[i], "x", true);
+        if (x < left || x > left + width) continue;
+        ctx.fillRect(x - px, top, 2 * px, height);
+      }
+    }
+
+    if (spec.kind === "events" && this.buffer) {
+      const ev = this.buffer.events;
+      const lanes = [["image_changes", "#ffb347", 0.15], ["licks", "#dde4ee", 0.5], ["rewards", "#4cc2ff", 0.82]];
+      lanes.forEach(([name, color, frac]) => {
+        const arr = ev[name];
+        if (!arr) return;
+        ctx.fillStyle = color;
+        const yc = top + height * frac;
+        for (let i = 0; i < arr.length; i++) {
+          const x = u.valToPos(arr[i], "x", true);
+          if (x < left || x > left + width) continue;
+          if (name === "rewards") {
+            ctx.beginPath(); ctx.moveTo(x, yc - 5 * px); ctx.lineTo(x - 4 * px, yc + 3 * px); ctx.lineTo(x + 4 * px, yc + 3 * px); ctx.fill();
+          } else ctx.fillRect(x - 0.75 * px, yc - 5 * px, 1.5 * px, 10 * px);
+        }
+      });
+      ctx.font = `${10 * px}px system-ui`;
+      ctx.fillStyle = AXIS;
+      ctx.fillText("changes · licks · rewards", left + width + 6 * px, top + height * 0.55);
+    }
+
+    // scale bar on the right
+    if (spec.unit && spec.kind !== "stimulus" && spec.kind !== "events") {
+      const ys = u.scales.y;
+      const span = ys.max - ys.min;
+      const bar = niceNumber(span * 0.3);
+      const yb = u.valToPos(ys.min + span * 0.15, "y", true);
+      const yt = u.valToPos(ys.min + span * 0.15 + bar, "y", true);
+      const x = left + width + 10 * px;
+      ctx.strokeStyle = "#dde4ee";
+      ctx.lineWidth = 3 * px;
+      ctx.beginPath(); ctx.moveTo(x, yb); ctx.lineTo(x, yt); ctx.stroke();
+      ctx.fillStyle = "#dde4ee";
+      ctx.font = `${11 * px}px system-ui`;
+      ctx.fillText(`${fmtNum(bar)} ${spec.unit}`, x + 7 * px, (yb + yt) / 2 + 4 * px);
+    }
+    if (spec.kind === "stimulus") {
+      ctx.fillStyle = AXIS;
+      ctx.font = `${10 * px}px system-ui`;
+      ctx.fillText("ON", left + width + 8 * px, u.valToPos(1, "y", true) + 4 * px);
+      ctx.fillText("OFF", left + width + 8 * px, u.valToPos(0, "y", true));
+    }
+
+    // time cursor
+    const xt = u.valToPos(this.time, "x", true);
+    if (xt >= left && xt <= left + width) {
+      ctx.strokeStyle = "#ffffffcc";
+      ctx.lineWidth = 1 * px;
+      ctx.beginPath(); ctx.moveTo(xt, top - 14 * px); ctx.lineTo(xt, top + height); ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+export { PALETTE };
