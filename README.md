@@ -19,7 +19,20 @@ A web page for exploring Allen Institute Neuropixels recordings. A translucent 3
 - **Lots of settings.** Brain and area opacity, per-area colour and visibility, dot sizes, a cut plane, colour map, brightness, time resolution, a quality filter for neurons, trace window, LFP filter band, which rows to show, row height and more. Save and load everything as a JSON **preset**.
 - **Runs anywhere you can open a browser.** The server can run on your laptop or on a home server; any device that can reach it opens the page. It works fully offline once the data is cached (brain meshes included).
 
-## Quick start (demo, no Allen data)
+## Use it on the website (no install)
+
+**https://thepotatosensei.github.io/3D-brain-probe-visualizer/**
+
+The website is only the viewer: your browser reads the Allen recordings straight from the [DANDI archive](https://dandiarchive.org) (Visual Behavior – Neuropixels, dandiset 000713, and Visual Coding – Neuropixels, dandiset 000021) and keeps what you download on your own device.
+
+- **Session info and behaviour:** read from the session file in a few seconds (a few MB).
+- **Spike times:** download in the background with several parallel readers and are stored on your device, so the next visit is instant. While they arrive, the glow and firing-rate rows fill in.
+- **LFP:** streamed from the probe files, only the seconds you are looking at.
+- **Cache tab:** shows what is stored and deletes it, per session or in bulk.
+
+It works on phones and tablets too. LFP needs an internet connection; spikes and session info work offline once stored. The site rebuilds itself from this repository on every push (see `.github/workflows/website.yml`), including the Allen brain meshes, which GitHub's build machines download from the Allen Institute.
+
+## Quick start with the Python server (demo, no Allen data)
 
 ```bash
 git clone https://github.com/ThePotatoSensei/3D-brain-probe-visualizer.git
@@ -116,9 +129,18 @@ pytest
 
 The tests run the whole API on the demo dataset, and check the Allen table and LFP parsing against fake tables and a fake NWB-layout file, so they need neither AllenSDK nor internet.
 
+## Two ways to run it
+
+The page talks to one of two backends with the same calls, chosen automatically:
+
+- **Website (browser backend):** `web/js/browser/` reads NWB files from DANDI with [h5wasm](https://github.com/usnistgov/h5wasm) in Web Workers, stores spikes in the browser's private file system, and does the filtering and binning in JavaScript.
+- **Python server:** `brainviz` serves the page and uses AllenSDK and the local cache folder.
+
+When the page is served by the Python server it uses it; otherwise it runs fully in the browser. Force one with `?backend=browser` or `?backend=server`. `web/dandi-test/` is the streaming test page used to check the approach.
+
 ## Status and next steps
 
-This is the first version. The demo dataset is tested end to end. The Visual Coding and Visual Behavior adapters follow the AllenSDK 2.16 source, but **have not yet been run against live Allen downloads**. Expect some fixes on first use with real sessions.
+This is the first version. The demo dataset is tested end to end in both backends. The streaming test page was run against real Visual Behavior files on DANDI (session file opened in 1.7 s, 2 s of LFP in 0.3 s once playing). The website's DANDI path is tested against a local copy of the archive API with files in the same layout, but **not yet against live DANDI sessions**, and the Python server's Allen adapters have not yet been run against live Allen downloads. Expect some fixes on first use with real sessions.
 
 Planned next:
 

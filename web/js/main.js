@@ -26,7 +26,7 @@ const timeline = new Timeline($("#timeline"), {
 });
 const loader = new DataLoader({
   onTraces: (buf) => { traces.setBuffer(buf); updateTraceRows(); autoFetchLfp(buf.missing); },
-  onActivity: (act) => { brain.setActivity(act); renderLegend(); autoFetchLfp(act.missing); },
+  onActivity: (act) => { brain.setActivity(act); renderLegend(); autoFetchLfp(act.missing); maybeRefreshOverview(act.spikes); },
   onError: (e) => toast(`Loading data failed: ${e.message}`, "error"),
 });
 const sidebar = new Sidebar({
@@ -182,7 +182,11 @@ function updateTraceRows() {
   }
   for (const area of popAreasForTraces()) {
     const n = st.goodOnly ? meta.unit_areas[area].good : meta.unit_areas[area].all;
-    specs.push({ key: `pop-${area}`, kind: "pop", area, unit: "spikes/s", color: PALETTE[2 + (color++ % 2)], label: `${area} population firing rate (${n} neurons)` });
+    const pb = loader.traces?.pop.get(area);
+    const sp = loader.traces?.spikes;
+    const note = pb?.loading ? `Waiting for spike times (${Math.round((sp?.fraction || 0) * 100)}% downloaded)`
+      : sp && !sp.complete && pb?.of && pb.n < pb.of ? `${pb.n} of ${pb.of} neurons so far (spikes downloading)` : undefined;
+    specs.push({ key: `pop-${area}`, kind: "pop", area, unit: "spikes/s", color: PALETTE[2 + (color++ % 2)], label: `${area} population firing rate (${n} neurons)`, note });
   }
   if (st.rows.running) specs.push({ key: "running", kind: "running", unit: "cm/s", color: PALETTE[4], label: "Running speed" });
   if (st.rows.pupil && meta.has_pupil) specs.push({ key: "pupil", kind: "pupil", unit: "px", color: PALETTE[5], label: "Pupil diameter" });
@@ -220,11 +224,12 @@ function renderLegend() {
   const max = a ? a.ref / st.gain : null;
   const missing = a?.missing?.length ? h("div", { style: { color: "#ffb347", fontSize: "11px", marginTop: "4px" } },
     lfpLegendNote(a.missing)) : null;
+  const sp = a?.spikes && !a.spikes.complete ? h("div", { style: { color: "#4cc2ff", fontSize: "11px", marginTop: "4px" } }, spikesNote(a.spikes)) : null;
   el.replaceChildren(...[
     h("div", {}, what),
     h("div", { class: "bar", style: { background: cssGradient(st.colormap) } }),
     h("div", { class: "ticks" }, h("span", {}, "0"), h("span", {}, max ? `${fmtNum(max)} ${a.label}` : "…")),
-    missing].filter(Boolean));
+    missing, sp].filter(Boolean));
 }
 
 function renderProbeLegend() {
@@ -283,6 +288,7 @@ function probeOfPiece(piece) {
 }
 
 function lfpNote(m, probeName) {
+  if (m.permanent) return m.message;
   const s = store.get("session");
   const st = s && downloadState(s.dataset, s.id, m.piece);
   if (st && st.status !== "error") return `Downloading LFP for ${probeName}… ${st.bytes ? fmtBytes(st.bytes) : ""}`;
@@ -298,11 +304,30 @@ function lfpLegendNote(missing) {
   return `No LFP yet for ${missing.map((m) => probeOfPiece(m.piece)).join(", ")}`;
 }
 
+// the timeline's firing-rate curve needs all spikes: reload it once they are in
+let overviewDone = false;
+function maybeRefreshOverview(spikes) {
+  const s = store.get("session");
+  if (!s || overviewDone || !spikes?.complete) return;
+  overviewDone = true;
+  api.overview(s.dataset, s.id).then((ov) => {
+    ["t", "running", "pop_rate"].forEach((k) => { ov[k] = dec(ov[k]); });
+    ov.events = Object.fromEntries(Object.entries(ov.events || {}).map(([k, v]) => [k, dec(v)]));
+    const cur = store.get("session");
+    if (cur && cur.dataset === s.dataset && cur.id === s.id) { cur.overview = ov; timeline.setOverview(ov); timeline.setState({ time: store.get("time"), window: traceWindow() }); }
+  }).catch(() => {});
+}
+
+function spikesNote(sp) {
+  if (!sp || sp.complete) return "";
+  return `Spike times downloading: ${Math.round((sp.fraction || 0) * 100)}%${sp.persistent === false ? " (kept for this visit only)" : ""}`;
+}
+
 function autoFetchLfp(missing) {
   const s = store.get("session");
   if (!s || !missing?.length || !store.get("settings").autoLfp) return;
   for (const m of missing) {
-    if (!String(m.piece).startsWith("lfp_")) continue;
+    if (!String(m.piece).startsWith("lfp_") || m.permanent) continue;
     const st = downloadState(s.dataset, s.id, m.piece);
     if (st) continue; // already running, or failed: do not retry in a loop
     fetchPiece(s.dataset, s.id, m.piece)
@@ -345,6 +370,7 @@ async function openSession(dataset, id, { keepView = false } = {}) {
   const prev = store.get("session");
   const same = keepView && prev && prev.dataset === dataset && prev.id === id;
   loader.reset({ dataset, id });
+  overviewDone = false;
   $("#empty3d").hidden = true;
 
   const patch = { session: { dataset, id, meta, overview } };
@@ -562,6 +588,17 @@ store.on(["datasets", "dataset"], () => {
 });
 
 const saveSettings = debounce(() => storage.set("settings", store.get("settings")), 400);
+
+// while spike times are still downloading, refresh what is on screen every 2 s
+let wasPartial = false;
+setInterval(() => {
+  if (!store.get("session")) return;
+  const partial = !!(loader.traces?.partial || loader.activity?.partial);
+  if (partial) requestData();
+  // keep the Sessions tab's spike progress current, and refresh it once when done
+  if ((partial || wasPartial) && sidebar.selected) sidebar._loadPieces({ quiet: true });
+  wasPartial = partial;
+}, 2000);
 
 // ------------------------------------------------------------------ playback loop
 let last = performance.now();

@@ -58,7 +58,8 @@ export class DataLoader {
     const [w0, w1] = window;
     const span = w1 - w0;
     const b = this.traces;
-    const fresh = b && b.key === key && w0 >= b.t0 - 1e-6 && w1 <= b.t1 + 1e-6 && !(playing && w1 > b.t1 - 0.5 * span && b.t1 < duration);
+    const stale = b && b.partial && Date.now() - b.at > 3000; // spikes still downloading: refresh
+    const fresh = b && !stale && b.key === key && w0 >= b.t0 - 1e-6 && w1 <= b.t1 + 1e-6 && !(playing && w1 > b.t1 - 0.5 * span && b.t1 < duration);
     if (fresh) return;
     const pend = this._tPending;
     if (pend && pend.key === key && w0 >= pend.t0 && w1 <= pend.t1) return;
@@ -77,7 +78,8 @@ export class DataLoader {
         const buf = {
           key, t0: r.t0, t1: r.t1,
           lfp: new Map(r.lfp.map((x) => [x.channel_id, { t: dec(x.t), y: dec(x.y) }])),
-          pop: new Map(r.pop.map((x) => [x.area, { t: dec(x.t), y: dec(x.y), n: x.n_units }])),
+          pop: new Map(r.pop.map((x) => [x.area, { t: dec(x.t), y: dec(x.y), n: x.n_units, of: x.of_units, loading: !!x.loading }])),
+          spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete),
           running: { t: dec(r.running.t), y: dec(r.running.y) },
           pupil: r.pupil ? { t: dec(r.pupil.t), y: dec(r.pupil.y) } : null,
           stimulus: { starts: dec(r.stimulus.starts), stops: dec(r.stimulus.stops), names: r.stimulus.names, is_change: r.stimulus.is_change },
@@ -101,7 +103,8 @@ export class DataLoader {
     const a = this.activity;
     if (a && a.key !== key && this._keyMode(a.key) !== mode) { this.ref = null; this.unitRef = null; }
     const margin = playing ? 0.25 * span : 0.05 * span;
-    const fresh = a && a.key === key && time >= a.t0 && time <= a.t1 - (a.t1 < duration ? margin : 0);
+    const stale = a && a.partial && Date.now() - a.at > 3000;
+    const fresh = a && !stale && a.key === key && time >= a.t0 && time <= a.t1 - (a.t1 < duration ? margin : 0);
     if (fresh) return;
     const pend = this._aPending;
     if (pend && pend.key === key && time >= pend.t0 && time <= pend.t1 - margin) return;
@@ -125,6 +128,7 @@ export class DataLoader {
         this.activity = {
           key, t0: r.t0, t1: r.t1, bin: r.bin, mode: r.mode, label: r.units_label,
           channel, units, ref: this.ref, unitRef: this.unitRef, missing: r.missing,
+          spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete),
         };
         this.onActivity(this.activity);
       })

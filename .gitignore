@@ -6,3 +6,5 @@ build/
 dist/
 .venv/
 .DS_Store
+_site/
+.atlas-cache/

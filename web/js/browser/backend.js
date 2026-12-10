@@ -1,0 +1,513 @@
+// Browser backend: the website version, with no server of its own.
+//
+// - Session lists come from the DANDI archive API.
+// - Session metadata and behaviour are read from the NWB session file on
+//   DANDI's storage (a few MB) and kept on this device.
+// - Spike times download in the background with several parallel readers
+//   and are stored on this device (Origin Private File System).
+// - LFP is streamed from the probe files, only the seconds being viewed.
+// - Demo sessions and brain meshes are static files on the website.
+//
+// It implements the same calls as the Python server's API (see ../api.js).
+
+import { ApiError } from "../api.js";
+import { WorkerRPC } from "./rpc.js";
+import { BrowserSession, demoLfp } from "./session.js";
+
+// ?dandiApi=<url> points at another archive API (used by the local tests)
+const DANDI = new URLSearchParams(self.location?.search || "").get("dandiApi") || "https://api.dandiarchive.org/api";
+const ROOT = "brainviz";
+const BLOCK = 1 << 20;          // spikes per download block (must match spike-worker.js)
+const DOWNLOADERS = 4;          // parallel readers for spike times
+const VERSION = "0.2.0-web";
+
+const DATASETS = [
+  { key: "demo", label: "Demo", description: "Synthetic sessions bundled with the website: try every feature instantly." },
+  { key: "visual_coding", label: "Visual Coding", dandiset: "000021",
+    description: "Allen Brain Observatory Visual Coding – Neuropixels (DANDI 000021): passive viewing of visual stimuli." },
+  { key: "visual_behavior", label: "Visual Behavior", dandiset: "000713",
+    description: "Allen Visual Behavior – Neuropixels (DANDI 000713): mice doing an image change detection task." },
+];
+
+const base = new URL("../../", import.meta.url); // the site's web root
+const workerUrl = (name) => new URL(`./${name}`, import.meta.url);
+
+// ------------------------------------------------------------------ storage
+const store = new WorkerRPC(workerUrl("spike-worker.js"));
+const dirOf = (ds, sid) => `${ROOT}/${ds}/${sid}`;
+
+function localGet(k, fallback) { try { const v = localStorage.getItem(`brainviz:${k}`); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
+function localSet(k, v) { try { localStorage.setItem(`brainviz:${k}`, JSON.stringify(v)); } catch { /* full or blocked */ } }
+
+const memoryRecords = new Map(); // used when on-device storage is unavailable
+async function saveRecord(rec) {
+  memoryRecords.set(`${rec.dataset}/${rec.id}`, rec);
+  try { await store.call("putText", { dir: dirOf(rec.dataset, rec.id), name: "session.json", text: JSON.stringify(rec) }); } catch { /* memory only */ }
+  const reg = localGet("sessions", {});
+  const ch = rec.info.channels;
+  reg[`${rec.dataset}/${rec.id}`] = {
+    label: rec.label,
+    areas: [...new Set(ch.areas.filter((a) => a && a !== "None"))].sort(),
+    n_units: rec.info.units?.ids.length || 0,
+    n_probes: new Set(ch.probe_ids).size,
+  };
+  localSet("sessions", reg);
+}
+
+async function loadRecord(ds, sid) {
+  const key = `${ds}/${sid}`;
+  if (memoryRecords.has(key)) return memoryRecords.get(key);
+  let text = null;
+  try { text = await store.call("getText", { dir: dirOf(ds, sid), name: "session.json" }); } catch { /* none */ }
+  if (!text) return null;
+  const rec = JSON.parse(text);
+  memoryRecords.set(key, rec);
+  return rec;
+}
+
+async function storedSessions() {
+  let list = [];
+  try { list = await store.call("listAll", { root: ROOT }); } catch { /* no storage */ }
+  const out = new Map();
+  for (const e of list) {
+    const parts = e.path.split("/");
+    if (parts.length < 3) continue;
+    const [, ds, sid] = parts;
+    out.set(`${ds}/${sid}`, { ds, sid, files: e.files });
+  }
+  for (const k of memoryRecords.keys()) if (!out.has(k)) { const [ds, sid] = k.split("/"); out.set(k, { ds, sid, files: { "session.json": 0 } }); }
+  return out;
+}
+
+// ------------------------------------------------------------------ DANDI
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new ApiError(r.status, `${r.status} ${r.statusText} from DANDI`);
+  return r.json();
+}
+
+async function listAssets(dandiset) {
+  const cacheKey = `assets:${dandiset}`;
+  const cached = localGet(cacheKey, null);
+  if (cached && Date.now() - cached.at < 7 * 864e5) return cached.assets;
+  const assets = [];
+  let url = `${DANDI}/dandisets/${dandiset}/versions/draft/assets/?page_size=400`;
+  while (url) {
+    const r = await getJSON(url);
+    for (const a of r.results) assets.push([a.asset_id, a.path, a.size]);
+    url = r.next;
+  }
+  localSet(cacheKey, { at: Date.now(), assets });
+  return assets;
+}
+
+const isProbeFile = (path) => /_probe-\d+/.test(path) || /lfp/i.test(path.split("/").pop());
+
+function sessionsFromAssets(assets) {
+  const folders = new Map();
+  for (const [id, path, size] of assets) {
+    if (!path.endsWith(".nwb")) continue;
+    const folder = path.includes("/") ? path.split("/")[0] : "";
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder).push({ id, path, size });
+  }
+  const sessions = [];
+  for (const [folder, files] of folders) {
+    const probes = files.filter((f) => isProbeFile(f.path));
+    const main = files.filter((f) => !isProbeFile(f.path) && !/_image\.nwb$/.test(f.path) && f.size > 150e6);
+    for (const f of main) {
+      sessions.push({
+        id: f.id, folder, path: f.path, size: f.size,
+        probeFiles: probes.map((p) => ({ id: p.id, path: p.path, size: p.size })),
+        nSessionsInFolder: main.length,
+      });
+    }
+  }
+  return sessions;
+}
+
+async function s3Url(assetId) {
+  const cacheKey = "urls";
+  const cache = localGet(cacheKey, {});
+  if (cache[assetId]) return cache[assetId];
+  const meta = await getJSON(`${DANDI}/assets/${assetId}/`);
+  const url = (meta.contentUrl || []).find((u) => u.includes("amazonaws.com")) || `${DANDI}/assets/${assetId}/download/`;
+  cache[assetId] = url;
+  localSet(cacheKey, cache);
+  return url;
+}
+
+// ------------------------------------------------------------------ jobs
+const jobs = new Map();
+let jobCounter = 0;
+function startJob(meta, fn) {
+  const id = `j${++jobCounter}`;
+  const job = { id, status: "running", bytes: 0, step: "", error: null, ...meta };
+  jobs.set(id, job);
+  const progress = (p) => Object.assign(job, p);
+  fn(progress).then(() => { job.status = "done"; }).catch((e) => { job.status = "error"; job.error = e.message; });
+  return id;
+}
+
+// ------------------------------------------------------------------ the open session
+let current = null; // {key, record, session, spikes: SpikeStore, downloader, lfpWorkers}
+
+class SpikeStore {
+  constructor(dir, units) {
+    this.dir = dir;
+    this.total = units ? units.spike_total : 0;
+    this.index = units ? units.spike_index : [];
+    this.state = null;
+  }
+  async init() {
+    if (!this.total) { this.state = { nBlocks: 0, done: 0, persistent: false }; return this.state; }
+    this.state = await store.call("init", { dir: this.dir, total: this.total, index: this.index });
+    return this.state;
+  }
+  async progress() {
+    if (!this.total) return { fraction: 1, complete: true, total: 0 };
+    const s = await store.call("status");
+    const fraction = s ? s.done / s.nBlocks : 0;
+    return { fraction, complete: s && s.done === s.nBlocks, total: this.total, persistent: this.state?.persistent };
+  }
+  async bin(units, t0, dt, nBins) {
+    if (!this.total) return new Float32Array(units.length * nBins).fill(NaN);
+    return store.call("bin", { units, t0, dt, nBins });
+  }
+  async overview(units, duration, nBins) { return store.call("overview", { units, duration, nBins }); }
+}
+
+// Downloads spike times in 1M-spike blocks with several NWB readers in parallel.
+class SpikeDownloader {
+  constructor(url, total, onProgress) {
+    this.url = url; this.total = total; this.onProgress = onProgress;
+    this.stopped = false; this.workers = [];
+  }
+  async run() {
+    const status = await store.call("status");
+    const todo = status.doneMap.map((d, i) => (d ? -1 : i)).filter((i) => i >= 0);
+    if (!todo.length) return;
+    let next = 0;
+    const n = Math.min(DOWNLOADERS, todo.length);
+    for (let w = 0; w < n; w++) this.workers.push(new WorkerRPC(workerUrl("nwb-worker.js")));
+    await Promise.all(this.workers.map(async (wk) => {
+      await wk.call("open", { key: "s", url: this.url });
+      while (!this.stopped && next < todo.length) {
+        const block = todo[next++];
+        const start = block * BLOCK, stop = Math.min(this.total, start + BLOCK);
+        const f64 = await wk.call("spikes", { key: "s", start, stop });
+        if (this.stopped) break;
+        const f32 = Float32Array.from(f64);
+        const r = await store.call("write", { block, data: f32 }, [f32.buffer]);
+        this.onProgress?.(r.done, status.nBlocks);
+      }
+    }));
+    await store.call("flush");
+    this.workers.forEach((w) => w.terminate());
+    this.workers = [];
+  }
+  stop() { this.stopped = true; this.workers.forEach((w) => w.terminate()); this.workers = []; }
+}
+
+const opening = new Map();
+function openSession(ds, sid) {
+  const key = `${ds}/${sid}`;
+  if (current?.key === key) return Promise.resolve(current);
+  if (!opening.has(key)) opening.set(key, doOpen(ds, sid).finally(() => opening.delete(key)));
+  return opening.get(key);
+}
+
+function startDownloader() {
+  const c = current;
+  if (!c || c.record.demoSpikes || !c.record.info.units?.spike_total) return;
+  c.spikes.progress().then((p) => {
+    if (p.complete || current !== c) return;
+    const dl = new SpikeDownloader(c.record.sessionUrl, c.record.info.units.spike_total);
+    c.downloader = dl;
+    dl.run().catch((e) => { dl.error = e.message; console.warn("spike download stopped:", e.message); });
+  });
+}
+
+async function doOpen(ds, sid) {
+  const key = `${ds}/${sid}`;
+  const record = await loadRecord(ds, sid);
+  if (!record) throw new ApiError(409, "Download the session first", "session");
+  // close the previous one
+  if (current) { current.downloader?.stop(); current.lfpWorkers.forEach((w) => w.terminate()); }
+  const spikes = new SpikeStore(dirOf(ds, sid), record.info.units);
+  await spikes.init();
+  const lfpWorkers = new Map();
+  const lfpIds = new Map();
+  const services = {
+    spikes,
+    knownLfpIds: (pid) => lfpIds.get(pid) || null,
+    lfp: async (pid, t0, t1) => {
+      const probe = record.probes.find((p) => Number(p.id) === Number(pid));
+      if (!probe) throw new Error("no LFP file");
+      if (probe.demo) {
+        const r = demoLfp(record.info.demo, probe.index, t0, t1);
+        const ids = record.info.channels.ids.filter((_, i) => record.info.channels.probe_ids[i] === Number(pid));
+        lfpIds.set(Number(pid), ids);
+        return { ...r, ids };
+      }
+      let w = lfpWorkers.get(pid);
+      if (!w) {
+        w = new WorkerRPC(workerUrl("nwb-worker.js"));
+        lfpWorkers.set(pid, w);
+        w.ready = w.call("open", { key: "lfp", url: probe.url });
+      }
+      await w.ready;
+      const r = await w.call("lfp", { key: "lfp", t0, t1 });
+      lfpIds.set(Number(pid), Array.from(r.ids));
+      return r;
+    },
+  };
+  const session = new BrowserSession(record, services);
+  current = { key, record, session, spikes, lfpWorkers, downloader: null };
+  startDownloader(); // spike times arrive in the background
+  return current;
+}
+
+// ------------------------------------------------------------------ demo
+async function demoIndex() {
+  const r = await fetch(new URL("demo/index.json", base));
+  if (!r.ok) throw new ApiError(r.status, "Demo data is missing from this website build");
+  return r.json();
+}
+
+async function downloadDemo(sid, progress) {
+  progress({ step: "session" });
+  const info = await (await fetch(new URL(`demo/${sid}/session.json`, base))).json();
+  const idx = await demoIndex();
+  const entry = idx.find((s) => s.id === sid);
+  const probes = [...new Set(info.channels.probe_ids)].map((id, i) => ({ id, name: info.demo.probe_names[i], demo: true, index: i }));
+  const record = { dataset: "demo", id: sid, label: entry?.label || `Demo ${sid}`, info, probes, demoSpikes: true };
+  await saveRecord(record);
+  // spikes: one small file, written into the same on-device store as real sessions
+  progress({ step: "spikes" });
+  const buf = await (await fetch(new URL(`demo/${sid}/spikes.f32`, base))).arrayBuffer();
+  const all = new Float32Array(buf);
+  progress({ bytes: buf.byteLength });
+  // the spike store holds one session at a time: pause the open one, write, then reattach it
+  current?.downloader?.stop();
+  const tmp = new SpikeStore(dirOf("demo", sid), info.units);
+  await tmp.init();
+  for (let b = 0; b * BLOCK < all.length; b++) {
+    const part = all.slice(b * BLOCK, Math.min(all.length, (b + 1) * BLOCK));
+    await store.call("write", { block: b, data: part }, [part.buffer]);
+  }
+  await store.call("flush");
+  if (current) {
+    if (current.key === `demo/${sid}`) current = null;
+    else { await current.spikes.init(); startDownloader(); }
+  }
+}
+
+// ------------------------------------------------------------------ DANDI session download
+async function downloadDandi(ds, sid, progress) {
+  const cfg = DATASETS.find((d) => d.key === ds);
+  const sessions = sessionsFromAssets(await listAssets(cfg.dandiset));
+  const s = sessions.find((x) => x.id === sid);
+  if (!s) throw new Error("Session not found on DANDI");
+  progress({ step: "finding the file" });
+  const url = await s3Url(s.id);
+  progress({ step: "reading session info" });
+  const w = new WorkerRPC(workerUrl("nwb-worker.js"));
+  try {
+    await w.call("open", { key: "s", url });
+    const info = await w.call("session", { key: "s" });
+    progress({ bytes: await w.call("bytes") });
+    const probeIds = new Set(info.channels.probe_ids.map(Number));
+    const probes = [];
+    for (const f of s.probeFiles) {
+      const m = f.path.match(/_probe-(\d+)/);
+      if (m && probeIds.has(Number(m[1]))) probes.push({ id: Number(m[1]), assetId: f.id, size: f.size });
+    }
+    progress({ step: "finding the LFP files" });
+    for (const p of probes) p.url = await s3Url(p.assetId);
+    const names = new Map();
+    info.channels.probe_ids.forEach((pid, i) => { if (info.channels.group_names[i]) names.set(Number(pid), info.channels.group_names[i]); });
+    for (const p of probes) p.name = names.get(p.id) || `probe ${p.id}`;
+    const sub = s.folder.replace(/^sub-/, "");
+    const record = {
+      dataset: ds, id: sid,
+      label: `Mouse ${sub} · ${info.description || s.path.split("/").pop()}`.slice(0, 120),
+      info, probes, sessionUrl: url, path: s.path, size: s.size,
+    };
+    // typed arrays -> plain arrays for JSON
+    record.info = JSON.parse(JSON.stringify(info, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
+    await saveRecord(record);
+  } finally {
+    w.terminate();
+  }
+}
+
+// ------------------------------------------------------------------ meshes
+const meshCache = new Map();
+async function loadMesh(folder, entry) {
+  const key = `${folder}/${entry.file}`;
+  if (meshCache.has(key)) return meshCache.get(key);
+  const r = await fetch(new URL(`${folder}/${entry.file}`, base));
+  if (!r.ok) throw new Error(`mesh ${entry.acronym} missing`);
+  const buf = await r.arrayBuffer();
+  const head = new Uint32Array(buf, 0, 2);
+  const nv = head[0], nf = head[1];
+  const m = {
+    acronym: entry.acronym, name: entry.name, color: entry.color,
+    vertices: new Float32Array(buf, 8, nv * 3),
+    faces: new Uint32Array(buf, 8 + nv * 12, nf * 3),
+  };
+  meshCache.set(key, m);
+  return m;
+}
+
+// for the console and tests
+export async function debugState() {
+  return {
+    key: current?.key, hasDownloader: !!current?.downloader, stopped: current?.downloader?.stopped,
+    workers: current?.downloader?.workers.length, error: current?.downloader?.error,
+    status: await store.call("status").catch((e) => e.message),
+  };
+}
+
+// ------------------------------------------------------------------ API
+export const browserApi = {
+  kind: "browser",
+
+  async status() {
+    const est = await store.call("estimate").catch(() => null);
+    return {
+      version: VERSION,
+      cache_dir: "this browser's storage",
+      storage: est,
+      datasets: DATASETS.map((d) => ({ key: d.key, label: d.label, description: d.description, available: true })),
+    };
+  },
+
+  async sessions(ds) {
+    const stored = await storedSessions();
+    const reg = localGet("sessions", {});
+    if (ds === "demo") {
+      const idx = await demoIndex();
+      return { sessions: idx.map((s) => ({ ...s, cached: stored.has(`demo/${s.id}`) })) };
+    }
+    const cfg = DATASETS.find((d) => d.key === ds);
+    if (!cfg) throw new ApiError(404, `Unknown dataset ${ds}`);
+    const list = sessionsFromAssets(await listAssets(cfg.dandiset));
+    return {
+      sessions: list.map((s) => {
+        const known = reg[`${ds}/${s.id}`];
+        const sub = s.folder.replace(/^sub-/, "");
+        return {
+          id: s.id,
+          label: known?.label || `Mouse ${sub}${s.nSessionsInFolder > 1 ? ` · ${s.path.split("/").pop().replace(/^sub-\d+_/, "").replace(/\.nwb$/, "")}` : ""}`,
+          session_type: "",
+          genotype: `${(s.size / 1e9).toFixed(1)} GB session file`,
+          areas: known?.areas || [],
+          n_probes: known?.n_probes ?? Math.round(s.probeFiles.length / s.nSessionsInFolder),
+          n_units: known?.n_units ?? "?",
+          cached: stored.has(`${ds}/${s.id}`),
+        };
+      }),
+    };
+  },
+
+  async pieces(ds, sid) {
+    const stored = (await storedSessions()).get(`${ds}/${sid}`);
+    const rec = stored ? await loadRecord(ds, sid) : null;
+    const out = [{ key: "session", label: "Session info and behaviour (a few MB)", kind: "session", est_bytes: null, cached: !!rec }];
+    if (rec) {
+      const st = await store.call("status").catch(() => null);
+      const spikeBytes = stored.files["spikes.f32"] || 0;
+      const done = current?.key === `${ds}/${sid}` && st ? st.done / Math.max(1, st.nBlocks) : null;
+      out.push({
+        key: "spikes", label: "Spike times (downloads in the background)", kind: "spikes",
+        est_bytes: rec.info.units ? rec.info.units.spike_total * 4 : 0,
+        note: done != null && done < 1 ? `${Math.round(done * 100)}% downloaded` : spikeBytes ? "stored on this device" : "starts when the session opens",
+        cached: done === 1 || (done == null && !!spikeBytes),
+      });
+      for (const p of rec.probes) {
+        out.push({ key: `lfp_${p.id}`, label: `LFP · ${p.name}`, kind: "lfp", probe_id: p.id, est_bytes: null, note: "streamed while you watch", cached: true });
+      }
+    }
+    return { pieces: out };
+  },
+
+  async download(ds, sid, pieces) {
+    const want = pieces.filter((k) => k === "session");
+    if (!want.length || (await storedSessions()).has(`${ds}/${sid}`)) return { job_id: null, cached: true };
+    const id = startJob({ dataset: ds, session_id: sid, pieces: want }, (progress) =>
+      (ds === "demo" ? downloadDemo(sid, progress) : downloadDandi(ds, sid, progress)));
+    return { job_id: id, cached: false };
+  },
+
+  async job(id) {
+    const j = jobs.get(id);
+    if (!j) throw new ApiError(404, "Unknown job");
+    return { ...j };
+  },
+
+  async jobs() { return { jobs: [...jobs.values()] }; },
+
+  async cache() {
+    const stored = await storedSessions();
+    const reg = localGet("sessions", {});
+    const entries = [];
+    for (const [key, e] of stored) {
+      const label = reg[key]?.label || key;
+      const meta = (e.files["session.json"] || 0);
+      entries.push({ key: `${key}/session`, dataset: e.ds, session_id: e.sid, piece: "session", label: `${label} · session info`, bytes: meta, present: true });
+      if (e.files["spikes.f32"]) {
+        entries.push({ key: `${key}/spikes`, dataset: e.ds, session_id: e.sid, piece: "spikes", label: `${label} · spike times`, bytes: e.files["spikes.f32"] + (e.files["spikes.done"] || 0), present: true });
+      }
+    }
+    const est = await store.call("estimate").catch(() => null);
+    return {
+      cache_dir: est ? `this browser · ${(est.usage / 1e6).toFixed(0)} MB used of ${(est.quota / 1e9).toFixed(0)} GB allowed` : "this browser's storage",
+      entries,
+      total_bytes: entries.reduce((s, e) => s + e.bytes, 0),
+    };
+  },
+
+  async deleteCache(keys) {
+    const removed = [];
+    for (const k of keys) {
+      const [ds, sid] = k.split("/");
+      const sessionKey = `${ds}/${sid}`;
+      if (current?.key === sessionKey) { current.downloader?.stop(); current.lfpWorkers.forEach((w) => w.terminate()); current = null; }
+      // spikes alone or the whole session: in the browser both live in one folder, so remove the folder
+      await store.call("remove", { dir: dirOf(ds, sid) }).catch(() => null);
+      memoryRecords.delete(sessionKey);
+      const reg = localGet("sessions", {});
+      delete reg[sessionKey];
+      localSet("sessions", reg);
+      removed.push(k);
+    }
+    return { removed };
+  },
+
+  async meta(ds, sid) { return (await openSession(ds, sid)).session.meta(); },
+  async overview(ds, sid) { return (await openSession(ds, sid)).session.overview(); },
+  async traces(ds, sid, params) { return (await openSession(ds, sid)).session.traces(params); },
+  async activity(ds, sid, params) { return (await openSession(ds, sid)).session.activity(params); },
+
+  async meshes(ds, areas) {
+    const folder = ds === "demo" ? "demo/meshes" : "atlas";
+    let index;
+    try {
+      const r = await fetch(new URL(`${folder}/index.json`, base));
+      if (!r.ok) throw new Error();
+      index = await r.json();
+    } catch {
+      return { meshes: [], missing: [{ acronym: "root", reason: "brain meshes are not part of this website build yet" }] };
+    }
+    const wanted = ["root", ...String(areas || "").split(",").filter(Boolean)];
+    const out = [], missing = [];
+    for (const a of [...new Set(wanted)]) {
+      const entry = index[a];
+      if (!entry) { if (a !== "root") missing.push({ acronym: a, reason: "no mesh for this area" }); continue; }
+      try { out.push(await loadMesh(folder, entry)); } catch (e) { missing.push({ acronym: a, reason: e.message }); }
+    }
+    return { meshes: out, missing };
+  },
+};

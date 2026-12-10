@@ -38,7 +38,8 @@ function qs(params) {
 
 const ds = (d, s) => `/api/datasets/${encodeURIComponent(d)}/sessions/${encodeURIComponent(s)}`;
 
-export const api = {
+const serverApi = {
+  kind: "server",
   status: () => request("/api/status"),
   sessions: (d) => request(`/api/datasets/${encodeURIComponent(d)}/sessions`),
   pieces: (d, s) => request(`${ds(d, s)}/pieces`),
@@ -54,10 +55,46 @@ export const api = {
   meshes: (d, areas) => request(`/api/datasets/${encodeURIComponent(d)}/meshes?${qs({ areas })}`),
 };
 
-// Decode {dtype, shape, b64} arrays sent by the server.
+// Two backends with the same calls:
+// - "server": the Python server (brainviz command) answers under /api
+// - "browser": the website version, reading Allen data straight from DANDI
+// The page picks the server when one answers, otherwise the browser backend.
+// Force one with ?backend=browser or ?backend=server.
+let chosen = null;
+async function backend() {
+  if (chosen) return chosen;
+  chosen = (async () => {
+    const forced = new URLSearchParams(location.search).get("backend");
+    if (forced !== "browser") {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 2500);
+        const r = await fetch("/api/status", { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (r.ok && (r.headers.get("content-type") || "").includes("json")) return serverApi;
+      } catch { /* no server */ }
+      if (forced === "server") return serverApi;
+    }
+    const { browserApi } = await import("./browser/backend.js");
+    return browserApi;
+  })();
+  return chosen;
+}
+
+export const api = new Proxy({}, {
+  get(_t, name) {
+    if (name === "then") return undefined;
+    return async (...args) => (await backend())[name](...args);
+  },
+});
+
+export async function backendKind() { return (await backend()).kind; }
+
+// Decode {dtype, shape, b64} arrays sent by the server (typed arrays pass through).
 const CTORS = { f32: Float32Array, f64: Float64Array, u32: Uint32Array, i32: Int32Array, u8: Uint8Array };
 export function dec(obj) {
   if (!obj) return null;
+  if (ArrayBuffer.isView(obj)) return obj;
   const bin = atob(obj.b64);
   const buf = new ArrayBuffer(bin.length);
   const view = new Uint8Array(buf);

@@ -97,10 +97,9 @@ export class Sidebar {
     if (items.length > 300) listEl.append(h("div", { class: "muted" }, `…and ${items.length - 300} more. Use the filter.`));
   }
 
-  async _loadPieces() {
+  async _loadPieces({ quiet = false } = {}) {
     const dsKey = store.get("dataset"), sid = this.selected;
-    this.pieces = null;
-    this._renderDetail();
+    if (!quiet) { this.pieces = null; this._renderDetail(); }
     try {
       const r = await api.pieces(dsKey, sid);
       if (this.selected === sid) { this.pieces = r.pieces; this._renderDetail(); }
@@ -121,7 +120,8 @@ export class Sidebar {
     const rows = this.pieces.map((p) => {
       const st = downloadState(dsKey, sid, p.key);
       let right;
-      if (p.cached) right = h("span", { class: "badge" }, "ready");
+      if (p.cached) right = h("span", { class: "badge" }, p.kind === "lfp" && p.note ? "streamed" : "ready");
+      else if (p.kind === "spikes") right = h("span", { class: "size" }, p.note || "");
       else if (st && st.status !== "error") right = h("span", { class: "size" }, st.bytes ? fmtBytes(st.bytes) : "starting…");
       else {
         right = h("button", { class: "btn small", title: st?.error || "" }, st?.status === "error" ? "Retry" : "Download");
@@ -136,9 +136,9 @@ export class Sidebar {
       ...rows,
       h("p", { class: "muted", style: { fontSize: "11px", margin: "8px 0" } },
         "Clicking a session downloads its session file (spikes, running, pupil, stimuli) and opens it. Each probe's LFP downloads the first time you look at it. You can also get files here ahead of time."),
-      missingLfp.length > 1
-        ? h("button", { class: "btn small", onclick: () => this._get(dsKey, sid, missingLfp.map((p) => p.key)) }, `Download LFP for all ${missingLfp.length} probes`)
-        : null);
+      ...(missingLfp.length > 1
+        ? [h("button", { class: "btn small", onclick: () => this._get(dsKey, sid, missingLfp.map((p) => p.key)) }, `Download LFP for all ${missingLfp.length} probes`)]
+        : []));
     el.replaceChildren(card);
   }
 
@@ -187,7 +187,8 @@ export class Sidebar {
       const [dsKey, sid] = g.split("/");
       body.push(h("div", { class: "card" },
         h("div", { class: "row between" },
-          h("b", {}, dsKey === "atlas" ? "Brain meshes (atlas)" : `${dsKey.replace("_", " ")} · ${sid}`),
+          h("b", {}, dsKey === "atlas" ? "Brain meshes (atlas)"
+            : (entries[0].label.includes(" · ") ? entries[0].label.split(" · ").slice(0, -1).join(" · ") : `${dsKey.replace("_", " ")} · ${sid}`)),
           h("span", { class: "size mono" }, fmtBytes(total))),
         h("div", { class: "list" }, entries.map((e) => {
           const cb = h("input", { type: "checkbox" });
