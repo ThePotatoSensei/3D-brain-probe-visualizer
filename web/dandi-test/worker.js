@@ -100,7 +100,12 @@ async function run({ sessionUrl, lfpUrl, t0, duration, maxUnits }) {
       return `top level: ${session.keys().join(", ")}`;
     });
 
-    await step("Read unit index (which spikes belong to which neuron)", () => {
+    const hasUnits = !!session.get("units/spike_times");
+    if (!hasUnits) {
+      post({ type: "step", name: "Spikes", ok: false, ms: 0, requests: 0, bytes: 0,
+        detail: "This file has no neurons (no /units). It is probably a behaviour-only session: pick an \"ecephys\" file." });
+    }
+    if (hasUnits) await step("Read unit index (which spikes belong to which neuron)", () => {
       const idx = session.get("units/spike_times_index");
       const st = session.get("units/spike_times");
       self._idx = Array.from(idx.value, num);
@@ -108,7 +113,7 @@ async function run({ sessionUrl, lfpUrl, t0, duration, maxUnits }) {
       return `${self._idx.length} units, ${st.shape[0].toLocaleString()} spikes in total (whole dataset = ${fmtMB(st.shape[0] * 8)}). spike_times: ${describe(st)}`;
     });
 
-    await step(`Option A: look up each neuron's spikes in the window (${maxUnits} neurons)`, () => {
+    if (hasUnits) await step(`Option A: look up each neuron's spikes in the window (${maxUnits} neurons)`, () => {
       const idx = self._idx, st = self._st;
       const n = Math.min(idx.length, maxUnits || idx.length);
       let total = 0;
@@ -123,7 +128,7 @@ async function run({ sessionUrl, lfpUrl, t0, duration, maxUnits }) {
       return `${n} neurons scanned, ${total} spikes in the window (${((performance.now() - tStart) / n).toFixed(0)} ms per neuron)`;
     });
 
-    await step("Option B: download all spike times once, in big pieces", () => {
+    if (hasUnits) await step("Option B: download all spike times once, in big pieces", () => {
       const st = self._st, n = st.shape[0];
       const step = 4_000_000;
       const out = new Float64Array(n);
