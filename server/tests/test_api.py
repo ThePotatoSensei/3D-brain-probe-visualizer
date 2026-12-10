@@ -79,6 +79,17 @@ def test_download_open_and_query(client):
     assert len(dec(ov["t"])) == 2000 and ov["epochs"][1]["name"] == "flashes"
 
 
+def test_download_skips_cached_and_joins_running(client):
+    # session 1001 is cached by the previous test: nothing to start
+    r = client.post("/api/datasets/demo/sessions/1001/download", json={"pieces": ["session"]}).json()
+    assert r == {"job_id": None, "cached": True}
+    # the same piece requested twice while it runs: one job
+    a = client.post("/api/datasets/demo/sessions/1002/download", json={"pieces": ["session"]}).json()
+    b = client.post("/api/datasets/demo/sessions/1002/download", json={"pieces": ["session"]}).json()
+    assert a["job_id"] and a["job_id"] == b["job_id"]
+    assert wait(client, a["job_id"])["status"] == "done"
+
+
 def test_meshes(client):
     r = client.get("/api/datasets/demo/meshes", params={"areas": "CA1,grey,VISp,NOPE"}).json()
     acr = [m["acronym"] for m in r["meshes"]]

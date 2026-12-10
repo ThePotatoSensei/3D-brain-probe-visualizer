@@ -25,6 +25,8 @@ export const DEFAULT_SETTINGS = {
   glowSpread: 60,
   glowBaseline: true,    // show change from each channel's own resting level
   goodOnly: true,
+  // data
+  autoLfp: true,         // download a probe's LFP the first time it is needed
   // traces
   traceWindow: 2.0,
   traceBand: "none",
@@ -55,6 +57,7 @@ class Store {
       bookmarks: [],
       settings: structuredClone(DEFAULT_SETTINGS),
       glowRange: null,        // {max, label}
+      downloads: {},          // "ds/session/piece" -> {status, bytes, error}
     };
     this.listeners = new Map();
   }

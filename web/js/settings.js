@@ -66,6 +66,11 @@ export class SettingsPanel {
     const s = store.get("settings");
     const parts = [];
 
+    parts.push(h("div", { class: "section-title" }, "Data"));
+    parts.push(this.check("autoLfp", "Download LFP automatically when needed"));
+    parts.push(h("p", { class: "muted", style: { fontSize: "11px", marginTop: "-2px" } },
+      "A probe's LFP is fetched the first time its traces or LFP glow are shown. Allen LFP files are large."));
+
     parts.push(h("div", { class: "section-title" }, "3D brain"));
     parts.push(this.range("brainOpacity", "Brain opacity", 0, 0.6, 0.01, (v) => v.toFixed(2)));
     parts.push(this.check("showAreas", "Show brain areas"));

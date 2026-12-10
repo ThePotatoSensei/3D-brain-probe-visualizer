@@ -128,6 +128,14 @@ def create_app(cache_dir=None) -> FastAPI:
         unknown = [k for k in keys if k not in known]
         if unknown:
             raise HTTPException(400, f"Unknown pieces: {', '.join(unknown)}")
+        # already downloaded, or already being downloaded: nothing new to start
+        keys = [k for k in keys if not state.registry.is_cached(ds, sid, k)]
+        if not keys:
+            return {"job_id": None, "cached": True}
+        running = {state.jobs.find_active(ds, sid, k) for k in keys}
+        if len(running) == 1 and None not in running:
+            return {"job_id": running.pop(), "cached": False}
+        keys = [k for k in keys if state.jobs.find_active(ds, sid, k) is None]
         # session file first, so the page can open it while LFP keeps downloading
         keys.sort(key=lambda k: (k != "session", k))
         job_id = state.jobs.submit(
@@ -135,7 +143,7 @@ def create_app(cache_dir=None) -> FastAPI:
             lambda progress: dataset.download(sid, keys, progress),
             dataset=ds, session_id=str(sid), pieces=keys,
         )
-        return {"job_id": job_id}
+        return {"job_id": job_id, "cached": False}
 
     @app.get("/api/jobs")
     def jobs():

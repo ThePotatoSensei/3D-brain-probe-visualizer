@@ -2,6 +2,7 @@
 // many), Channels (selection for the 3D view and the traces), Bookmarks.
 
 import { api } from "./api.js";
+import { downloadState, fetchPiece } from "./downloads.js";
 import { DEFAULT_SELECTION, describeSelection, selectedChannels, store } from "./store.js";
 import { $, $$, fmtBytes, fmtTime, h, toast } from "./util.js";
 
@@ -24,6 +25,7 @@ export class Sidebar {
     store.on(["session"], () => { this.renderSessions(); this.renderChannels(); this.renderBookmarks(); });
     store.on(["sel3d", "selTraces", "linkSelection", "editTarget"], () => this.renderChannels());
     store.on(["bookmarks"], () => this.renderBookmarks());
+    store.on(["downloads"], () => this._onDownloads());
   }
 
   showTab(name) {
@@ -60,6 +62,8 @@ export class Sidebar {
     const search = h("input", { type: "search", placeholder: "Filter by id, type, area…", value: this.filter });
     search.addEventListener("input", () => { this.filter = search.value; this._renderList(listEl, list); });
     const listEl = h("div", { class: "session-list" });
+    this._listEl = listEl;
+    this._list = list;
     const detail = h("div", { id: "session-detail" });
     el.replaceChildren(...head, detail, h("div", { class: "section-title" }, `${list.length} sessions`), search, h("div", { style: { height: "6px" } }), listEl);
     this._renderList(listEl, list);
@@ -72,11 +76,21 @@ export class Sidebar {
     const items = list.filter((s) => !f || `${s.label} ${s.session_type} ${s.genotype} ${(s.areas || []).join(" ")}`.toLowerCase().includes(f));
     listEl.replaceChildren(...items.slice(0, 300).map((s) => {
       const isOpen = open && open.dataset === store.get("dataset") && open.id === s.id;
+      const busy = downloadState(store.get("dataset"), s.id, "session");
+      const badge = isOpen ? h("span", { class: "badge" }, "open")
+        : busy && busy.status !== "error" ? h("span", { class: "badge busy" }, "downloading…")
+          : s.cached ? h("span", { class: "badge" }, "on this computer") : null;
       return h("button", {
         class: `session-item ${this.selected === s.id ? "active" : ""}`,
-        onclick: () => { this.selected = s.id; this._loadPieces(); this._renderList(listEl, list); },
+        title: s.cached ? "Open" : "Download and open",
+        onclick: () => {
+          this.selected = s.id;
+          this._loadPieces();
+          this._renderList(listEl, list);
+          this.openSession(store.get("dataset"), s.id);
+        },
       },
-      h("div", { class: "name" }, s.label, s.cached ? h("span", { class: "badge" }, isOpen ? "open" : "cached") : null),
+      h("div", { class: "name" }, s.label, badge),
       h("div", { class: "meta" }, [s.genotype, `${s.n_probes} probes`, `${s.n_units} units`].filter(Boolean).join(" · ")),
       h("div", { class: "chips" }, (s.areas || []).slice(0, 14).map((a) => h("span", { class: "chip" }, a))));
     }));
@@ -104,70 +118,55 @@ export class Sidebar {
     const card = h("div", { class: "card" }, h("div", { class: "row between" }, h("b", {}, s?.label ?? sid)));
     if (!this.pieces) { card.append(h("div", { class: "muted" }, "Loading files…")); el.replaceChildren(card); return; }
 
-    const checks = new Map();
-    const pieceRows = this.pieces.map((p) => {
-      const cb = h("input", { type: "checkbox", id: `pc-${p.key}`, checked: !p.cached });
-      if (p.cached) cb.disabled = true;
-      checks.set(p.key, cb);
-      return h("div", { class: "piece" }, cb,
-        h("label", { for: `pc-${p.key}` }, p.label, p.note ? h("div", { class: "muted", style: { fontSize: "11px" } }, p.note) : null),
-        p.cached ? h("span", { class: "badge" }, "cached") : h("span", { class: "size" }, p.est_bytes ? `~${fmtBytes(p.est_bytes)}` : "size shown after download"));
+    const rows = this.pieces.map((p) => {
+      const st = downloadState(dsKey, sid, p.key);
+      let right;
+      if (p.cached) right = h("span", { class: "badge" }, "ready");
+      else if (st && st.status !== "error") right = h("span", { class: "size" }, st.bytes ? fmtBytes(st.bytes) : "starting…");
+      else {
+        right = h("button", { class: "btn small", title: st?.error || "" }, st?.status === "error" ? "Retry" : "Download");
+        right.addEventListener("click", () => this._get(dsKey, sid, [p.key]));
+      }
+      return h("div", { class: "piece" },
+        h("label", {}, p.label, p.note ? h("div", { class: "muted", style: { fontSize: "11px" } }, p.note) : null), right);
     });
-    const job = this.jobs.get(`${dsKey}/${sid}`);
-    const sessionCached = this.pieces.find((p) => p.key === "session")?.cached;
-    const allCached = this.pieces.every((p) => p.cached);
-    const dl = h("button", { class: "btn primary", disabled: allCached || (job && job.status !== "done" && job.status !== "error") }, "Download selected");
-    dl.addEventListener("click", async () => {
-      const keys = [...checks].filter(([, cb]) => cb.checked && !cb.disabled).map(([k]) => k);
-      if (!keys.length) { toast("Nothing selected to download"); return; }
-      try {
-        const { job_id } = await api.download(dsKey, sid, keys);
-        this._watchJob(dsKey, sid, job_id);
-      } catch (e) { toast(`Download failed: ${e.message}`, "error"); }
-    });
-    const open = h("button", { class: "btn", disabled: !sessionCached }, "Open");
-    open.addEventListener("click", () => this.openSession(dsKey, sid));
-    const sel = h("div", { class: "row" },
-      h("button", { class: "btn small ghost", onclick: () => checks.forEach((cb) => { if (!cb.disabled) cb.checked = true; }) }, "All"),
-      h("button", { class: "btn small ghost", onclick: () => checks.forEach((cb) => { if (!cb.disabled) cb.checked = false; }) }, "None"),
-      h("button", { class: "btn small ghost", onclick: () => checks.forEach((cb, k) => { if (!cb.disabled) cb.checked = k === "session"; }) }, "Session file only"));
+    const missingLfp = this.pieces.filter((p) => p.kind === "lfp" && !p.cached && !downloadState(dsKey, sid, p.key));
     card.append(
       h("div", { class: "section-title" }, "Files"),
-      ...pieceRows, sel,
+      ...rows,
       h("p", { class: "muted", style: { fontSize: "11px", margin: "8px 0" } },
-        "The session file holds spikes, running, pupil and stimuli. LFP comes per probe, so you only download the probes you want. Downloading just a time range or a few channels is planned next."),
-      h("div", { class: "row" }, dl, open));
-    if (job) {
-      const running = job.status === "running" || job.status === "queued";
-      const prog = h("div", { class: `progress ${running && !job.total_bytes ? "indeterminate" : ""}` }, h("div", { style: { width: job.status === "done" ? "100%" : "" } }));
-      card.append(h("div", { class: "stack", style: { marginTop: "8px" } },
-        h("div", { class: "muted" }, job.status === "error" ? `Error: ${job.error}` : job.status === "done" ? "Download finished" :
-          `Downloading ${job.step || ""} · ${fmtBytes(job.bytes || 0)}`),
-        job.status === "error" ? null : prog));
-    }
+        "Clicking a session downloads its session file (spikes, running, pupil, stimuli) and opens it. Each probe's LFP downloads the first time you look at it. You can also get files here ahead of time."),
+      missingLfp.length > 1
+        ? h("button", { class: "btn small", onclick: () => this._get(dsKey, sid, missingLfp.map((p) => p.key)) }, `Download LFP for all ${missingLfp.length} probes`)
+        : null);
     el.replaceChildren(card);
   }
 
-  _watchJob(dsKey, sid, jobId) {
-    const key = `${dsKey}/${sid}`;
-    const tick = async () => {
-      let j;
-      try { j = await api.job(jobId); } catch { return; }
-      this.jobs.set(key, j);
-      if (this.selected === sid && store.get("dataset") === dsKey) this._renderDetail();
-      if (j.status === "done" || j.status === "error") {
-        if (j.status === "done") toast(`Download finished: ${dsKey === "demo" ? "demo session" : `session ${sid}`}`, "ok");
-        else toast(`Download failed: ${j.error}`, "error");
-        this.sessions.delete(dsKey);
-        if (store.get("dataset") === dsKey) { await this.renderSessions(true); if (this.selected === sid) this._loadPieces(); }
-        this.renderCache();
-        const open = store.get("session");
-        if (open && open.dataset === dsKey && open.id === sid) this.openSession(dsKey, sid, { keepView: true });
-        return;
-      }
-      setTimeout(tick, 700);
-    };
-    tick();
+  _get(dsKey, sid, keys) {
+    for (const k of keys) {
+      fetchPiece(dsKey, sid, k)
+        .then(() => {
+          const open = store.get("session");
+          if (k !== "session" && open && open.dataset === dsKey && open.id === sid) this.openSession(dsKey, sid, { keepView: true });
+        })
+        .catch((e) => toast(`Download failed: ${e.message}`, "error"));
+    }
+  }
+
+  // refresh what depends on download progress; reload lists when something finished
+  _onDownloads() {
+    const snap = store.get("downloads") || {};
+    const doneNow = Object.entries(snap).filter(([, v]) => v.status === "done").map(([k]) => k);
+    const fresh = doneNow.filter((k) => !this._seenDone?.has(k));
+    this._seenDone = new Set(doneNow);
+    if (fresh.length) {
+      for (const k of fresh) this.sessions.delete(k.split("/")[0]);
+      this.renderSessions(true).then(() => { if (this.selected) this._loadPieces(); });
+      if ($("#tab-cache").classList.contains("active")) this.renderCache();
+      return;
+    }
+    if (this._listEl && this._list) this._renderList(this._listEl, this._list);
+    this._renderDetail();
   }
 
   // =================================================================== cache

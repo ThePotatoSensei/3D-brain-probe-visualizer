@@ -105,6 +105,13 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
   text-align: center; color: var(--muted); padding: 30px; z-index: 1;
 }
 .empty-state[hidden] { display: none; }
+.loading-card {
+  position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 320px;
+  background: #0b0e14ee; border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px;
+  display: flex; flex-direction: column; gap: 6px; box-shadow: 0 10px 30px #0009;
+}
+.loading-card[hidden] { display: none; }
+.badge.busy { background: #13304a; color: var(--accent); border-color: #1f4e75; }
 .empty-state h2 { color: var(--text); font-size: 18px; margin-bottom: 8px; }
 .empty-state p { max-width: 420px; }
 

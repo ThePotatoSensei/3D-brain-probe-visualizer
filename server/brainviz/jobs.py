@@ -46,6 +46,15 @@ class Jobs:
         self._pool.submit(run)
         return job_id
 
+    def find_active(self, dataset: str, session_id: str, piece: str) -> str | None:
+        """Id of a queued or running job that already covers this piece."""
+        with self._lock:
+            for j in self._jobs.values():
+                if (j["status"] in ("queued", "running") and j.get("dataset") == dataset
+                        and j.get("session_id") == str(session_id) and piece in j.get("pieces", [])):
+                    return j["id"]
+        return None
+
     def get(self, job_id: str) -> dict | None:
         with self._lock:
             j = self._jobs.get(job_id)

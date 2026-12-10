@@ -2,12 +2,13 @@ import { api, ApiError, dec } from "./api.js";
 import { Brain3D } from "./brain3d.js";
 import { cssGradient, PROBE_COLORS } from "./colormaps.js";
 import { DataLoader } from "./data.js";
+import { downloadState, fetchPiece } from "./downloads.js";
 import { SettingsPanel } from "./settings.js";
 import { Sidebar } from "./sidebar.js";
 import { DEFAULT_SELECTION, DEFAULT_SETTINGS, selectedChannels, storage, store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { PALETTE, TracePanel } from "./traces.js";
-import { $, debounce, downloadJSON, fmtNum, fmtTime, h, toast } from "./util.js";
+import { $, debounce, downloadJSON, fmtBytes, fmtNum, fmtTime, h, toast } from "./util.js";
 
 // ------------------------------------------------------------------ views
 const tooltip = $("#tooltip");
@@ -24,8 +25,8 @@ const timeline = new Timeline($("#timeline"), {
   onBookmarkClick: (b) => seek(b.t, { pause: true }),
 });
 const loader = new DataLoader({
-  onTraces: (buf) => { traces.setBuffer(buf); updateTraceRows(); },
-  onActivity: (act) => { brain.setActivity(act); renderLegend(); },
+  onTraces: (buf) => { traces.setBuffer(buf); updateTraceRows(); autoFetchLfp(buf.missing); },
+  onActivity: (act) => { brain.setActivity(act); renderLegend(); autoFetchLfp(act.missing); },
   onError: (e) => toast(`Loading data failed: ${e.message}`, "error"),
 });
 const sidebar = new Sidebar({
@@ -167,7 +168,7 @@ function updateTraceRows() {
   if (!s) { traces.setRows([], st); return; }
   const meta = s.meta, ch = meta.channels;
   const index = new Map(ch.ids.map((id, i) => [id, i]));
-  const missing = new Map((loader.traces?.missing || []).flatMap((m) => m.channels.map((c) => [c, m.message])));
+  const missing = new Map((loader.traces?.missing || []).flatMap((m) => m.channels.map((c) => [c, m])));
   const specs = [];
   let color = 0;
   for (const id of lfpChannelsForTraces()) {
@@ -176,7 +177,7 @@ function updateTraceRows() {
     specs.push({
       key: `lfp-${id}`, kind: "lfp", channelId: id, unit: "mV", color: PALETTE[color++ % 2],
       label: `${ch.areas[i] || "–"} LFP · ${probe?.name} #${ch.depth_index[i]}`,
-      note: missing.has(id) ? `${missing.get(id)}: download it in Sessions` : undefined,
+      note: missing.has(id) ? lfpNote(missing.get(id), probe?.name) : undefined,
     });
   }
   for (const area of popAreasForTraces()) {
@@ -218,7 +219,7 @@ function renderLegend() {
   const what = (st.glowMode === "spikes" ? "Firing rate near each channel" : `LFP ${st.glowBand} power`) + (st.glowBaseline ? " (above baseline)" : "");
   const max = a ? a.ref / st.gain : null;
   const missing = a?.missing?.length ? h("div", { style: { color: "#ffb347", fontSize: "11px", marginTop: "4px" } },
-    `No LFP for ${a.missing.length} probe${a.missing.length > 1 ? "s" : ""}: download in Sessions`) : null;
+    lfpLegendNote(a.missing)) : null;
   el.replaceChildren(...[
     h("div", {}, what),
     h("div", { class: "bar", style: { background: cssGradient(st.colormap) } }),
@@ -246,14 +247,99 @@ function updateReadout() {
 }
 
 // ------------------------------------------------------------------ session
+// ------------------------------------------------------------------ downloads on demand
+let pendingOpen = null;
+let loadingFor = null;
+
+function showLoading(dataset, id) {
+  loadingFor = { dataset, id };
+  $("#empty3d").hidden = true;
+  renderLoading();
+}
+
+function hideLoading() {
+  loadingFor = null;
+  if (!store.get("session")) $("#empty3d").hidden = false;
+  renderLoading();
+}
+
+function renderLoading() {
+  const el = $("#loading");
+  if (!loadingFor) { el.hidden = true; return; }
+  const st = downloadState(loadingFor.dataset, loadingFor.id, "session");
+  const label = loadingFor.dataset === "demo" ? "demo session" : `session ${loadingFor.id}`;
+  el.hidden = false;
+  el.replaceChildren(
+    h("b", {}, `Downloading ${label}…`),
+    h("div", { class: "muted" }, st?.bytes ? `${fmtBytes(st.bytes)} so far` : "Starting"),
+    h("div", { class: "progress indeterminate" }, h("div", {})),
+    h("div", { class: "muted", style: { fontSize: "11px" } }, "It opens by itself when ready. Only the first time is slow; after that it is stored on your computer."));
+}
+
+function probeOfPiece(piece) {
+  const meta = store.get("session")?.meta;
+  const pid = +String(piece).replace("lfp_", "");
+  return meta?.probes.find((p) => p.id === pid)?.name || "this probe";
+}
+
+function lfpNote(m, probeName) {
+  const s = store.get("session");
+  const st = s && downloadState(s.dataset, s.id, m.piece);
+  if (st && st.status !== "error") return `Downloading LFP for ${probeName}… ${st.bytes ? fmtBytes(st.bytes) : ""}`;
+  if (st?.status === "error") return `LFP download failed: ${st.error}`;
+  if (!store.get("settings").autoLfp) return `LFP for ${probeName} is not downloaded (automatic LFP download is off in Settings)`;
+  return `Getting LFP for ${probeName}…`;
+}
+
+function lfpLegendNote(missing) {
+  const s = store.get("session");
+  const busy = missing.filter((m) => { const st = s && downloadState(s.dataset, s.id, m.piece); return st && st.status !== "error"; });
+  if (busy.length) return `Downloading LFP for ${busy.map((m) => probeOfPiece(m.piece)).join(", ")}…`;
+  return `No LFP yet for ${missing.map((m) => probeOfPiece(m.piece)).join(", ")}`;
+}
+
+function autoFetchLfp(missing) {
+  const s = store.get("session");
+  if (!s || !missing?.length || !store.get("settings").autoLfp) return;
+  for (const m of missing) {
+    if (!String(m.piece).startsWith("lfp_")) continue;
+    const st = downloadState(s.dataset, s.id, m.piece);
+    if (st) continue; // already running, or failed: do not retry in a loop
+    fetchPiece(s.dataset, s.id, m.piece)
+      .then(() => {
+        const cur = store.get("session");
+        if (cur && cur.dataset === s.dataset && cur.id === s.id) openSession(s.dataset, s.id, { keepView: true });
+        toast(`LFP for ${probeOfPiece(m.piece)} is ready`, "ok");
+      })
+      .catch((e) => toast(`LFP download failed: ${e.message}`, "error"));
+  }
+}
+
 async function openSession(dataset, id, { keepView = false } = {}) {
+  const want = `${dataset}/${id}`;
+  pendingOpen = want;
   let meta, overview;
   try {
     [meta, overview] = await Promise.all([api.meta(dataset, id), api.overview(dataset, id)]);
   } catch (e) {
-    toast(e instanceof ApiError && e.status === 409 ? "Download the session file first." : `Could not open session: ${e.message}`, "error");
+    if (e instanceof ApiError && e.status === 409 && e.piece === "session") {
+      // not on this computer yet: download it, then open it by itself
+      showLoading(dataset, id);
+      try {
+        await fetchPiece(dataset, id, "session");
+      } catch (err) {
+        hideLoading();
+        toast(`Download failed: ${err.message}`, "error");
+        return;
+      }
+      hideLoading();
+      if (pendingOpen === want) return openSession(dataset, id, { keepView });
+      return;
+    }
+    toast(`Could not open session: ${e.message}`, "error");
     return;
   }
+  if (pendingOpen !== want) return; // the user picked another session meanwhile
   ["t", "running", "pop_rate"].forEach((k) => { overview[k] = dec(overview[k]); });
   overview.events = Object.fromEntries(Object.entries(overview.events || {}).map(([k, v]) => [k, dec(v)]));
   const prev = store.get("session");
@@ -443,6 +529,22 @@ store.on(["playing"], () => {
   $("#btn-play").innerHTML = store.get("playing") ? "&#10074;&#10074;" : "&#9654;";
   requestData();
 });
+
+store.on(["downloads"], () => {
+  renderLoading();
+  traces.updateNotes(currentNotes());
+  renderLegend();
+});
+
+function currentNotes() {
+  const s = store.get("session");
+  if (!s || !loader.traces) return {};
+  const out = {};
+  for (const m of loader.traces.missing || []) {
+    for (const c of m.channels) out[`lfp-${c}`] = lfpNote(m, probeOfPiece(m.piece));
+  }
+  return out;
+}
 
 store.on(["speed"], () => { $("#speed").value = String(store.get("speed")); });
 

@@ -9,7 +9,7 @@ A web page for exploring Allen Institute Neuropixels recordings. A translucent 3
 ## What it does
 
 - **Two Allen datasets, plus an offline demo.** Switch between [Visual Coding – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-coding-neuropixels) and [Visual Behavior – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-behavior-neuropixels) at the top. The **Demo** dataset is synthetic and works without internet, so every feature can be tried right away.
-- **Download only what you need.** Each session is split into pieces: the session file (spikes, running, pupil, stimuli) and one LFP file per probe. Pick the pieces, download, open. Everything is stored in a local cache, so switching between sessions is instant.
+- **One click to open.** Click a session: if it is not on your computer yet, its session file (spikes, running, pupil, stimuli) downloads with a progress bar and the session opens by itself. Each probe's LFP file downloads the first time you look at that probe's traces or switch the glow to LFP (this can be turned off in Settings). Everything is stored in a local cache, so the next time it opens instantly.
 - **Cache manager.** See the size of every downloaded piece and delete pieces or whole sessions one by one or in bulk.
 - **3D brain.** Brain and brain-area meshes from the Allen CCF atlas, with probe shafts, channels and neurons (units) placed at their atlas coordinates. Channels light up by **spike rate** (default) or **LFP band power** (theta, gamma, ripple, …). The channels shown in the trace panel are marked in white.
 - **Trace panel.** LFP of the chosen channels, population firing rate per area, running speed, pupil diameter, visual stimulation ON/OFF and, for Visual Behavior, licks, rewards and image changes. Each row has a scale bar.
@@ -28,7 +28,7 @@ pip install -e .
 brainviz
 ```
 
-Open <http://localhost:8765>, choose **Demo**, pick a session, click **Download selected**, then **Open**.
+Open <http://localhost:8765>, choose **Demo** and click a session. It downloads and opens by itself.
 
 ## With real Allen data
 
@@ -43,7 +43,7 @@ brainviz
 
 The first time you open the Visual Coding or Visual Behavior tab, the session tables are downloaded (internet needed). After that, everything you have downloaded works offline.
 
-Allen files are large (gigabytes per session, and each probe's LFP file adds more). The page shows each file's size once it is downloaded. Download the session file first, then only the probes whose LFP you want.
+Allen files are large (gigabytes per session, and each probe's LFP file adds more), so the first open of a session takes a while. AllenSDK always fetches whole files, which is why there is a wait at all. The page shows progress, and LFP is only fetched for the probes you actually look at.
 
 ## Running on a home server
 

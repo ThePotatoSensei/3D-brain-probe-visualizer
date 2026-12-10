@@ -28,8 +28,12 @@ export class TracePanel {
   // specs: [{key, kind, label, color, unit, note}]
   setRows(specs, settings) {
     this.settings = settings;
-    const sig = JSON.stringify(specs.map((s) => [s.key, s.label, s.note, s.color])) + settings.traceHeight;
-    if (sig === this._sig) { this._refreshData(); return; }
+    const sig = JSON.stringify(specs.map((s) => [s.key, s.label, s.color])) + settings.traceHeight;
+    if (sig === this._sig) {
+      this.updateNotes(Object.fromEntries(specs.map((s) => [s.key, s.note || ""])));
+      this._refreshData();
+      return;
+    }
     this._sig = sig;
     for (const r of this.rows) r.plot?.destroy();
     this.container.replaceChildren();
@@ -103,6 +107,18 @@ export class TracePanel {
     plot.over.addEventListener("pointermove", (e) => { if (dragging) seek(e); });
     plot.over.addEventListener("pointerup", () => { dragging = false; });
     return plot;
+  }
+
+  // small orange note under a row's label (e.g. "Downloading LFP…")
+  updateNotes(notes) {
+    for (const row of this.rows) {
+      if (!(row.spec.key in notes)) continue;
+      const text = notes[row.spec.key];
+      let el = row.el.querySelector(".note");
+      if (!text) { el?.remove(); continue; }
+      if (!el) { el = h("div", { class: "note" }); row.el.append(el); }
+      el.textContent = text;
+    }
   }
 
   setBuffer(buffer) {
