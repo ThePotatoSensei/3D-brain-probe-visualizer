@@ -47,6 +47,9 @@ async function saveRecord(rec) {
   const ch = rec.info.channels;
   reg[`${rec.dataset}/${rec.id}`] = {
     label: rec.label,
+    session_bytes: rec.size || null,
+    lfp_bytes: (rec.probes || []).reduce((t, p) => t + (p.size || 0), 0) || null,
+    n_lfp: (rec.probes || []).filter((p) => p.url).length,
     areas: [...new Set(ch.areas.filter((a) => a && a !== "None"))].sort(),
     n_units: rec.info.units?.ids.length || 0,
     n_probes: new Set(ch.probe_ids).size,
@@ -370,6 +373,17 @@ export async function debugState() {
   };
 }
 
+// "2.1 GB session file + 6 LFP files (25.3 GB)": the whole recording, not just the session file
+function sizeText(s, known) {
+  const gb = (b) => `${(b / 1e9).toFixed(1)} GB`;
+  if (known?.lfp_bytes != null) return `${gb(s.size)} session file + ${known.n_lfp} LFP files (${gb(known.lfp_bytes)})`;
+  const lfp = s.probeFiles.reduce((t, f) => t + f.size, 0);
+  if (!s.probeFiles.length) return `${gb(s.size)} session file`;
+  if (s.nSessionsInFolder === 1) return `${gb(s.size)} session file + ${s.probeFiles.length} LFP files (${gb(lfp)})`;
+  const n = Math.round(s.probeFiles.length / s.nSessionsInFolder);
+  return `${gb(s.size)} session file + about ${n} LFP files (~${gb(lfp / s.nSessionsInFolder)})`;
+}
+
 // ------------------------------------------------------------------ API
 export const browserApi = {
   kind: "browser",
@@ -402,7 +416,7 @@ export const browserApi = {
           id: s.id,
           label: known?.label || `Mouse ${sub}${s.nSessionsInFolder > 1 ? ` · ${s.path.split("/").pop().replace(/^sub-\d+_/, "").replace(/\.nwb$/, "")}` : ""}`,
           session_type: "",
-          genotype: `${(s.size / 1e9).toFixed(1)} GB session file`,
+          genotype: sizeText(s, known),
           areas: known?.areas || [],
           n_probes: known?.n_probes ?? Math.round(s.probeFiles.length / s.nSessionsInFolder),
           n_units: known?.n_units ?? "?",

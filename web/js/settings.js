@@ -115,7 +115,7 @@ export class SettingsPanel {
     parts.push(h("div", { class: "section-title" }, "Traces"));
     parts.push(this.range("traceWindow", "Window length", 0.25, 60, 0.25, (v) => `${v} s`));
     parts.push(this.select("traceBand", "LFP filter", BANDS));
-    parts.push(this.range("maxLfpRows", "Max LFP rows", 1, 24, 1));
+    parts.push(this.range("maxLfpRows", "Max LFP rows", 1, 64, 1));
     parts.push(this.range("maxPopRows", "Max firing-rate rows", 0, 10, 1));
     parts.push(this.range("traceHeight", "Row height", 40, 160, 5, (v) => `${v} px`));
     const rows = h("div", { class: "field" }, h("span", {}, "Rows"));

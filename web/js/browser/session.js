@@ -181,7 +181,7 @@ export class BrowserSession {
         const yy = new Float32Array(b - a);
         for (let i = a; i < b; i++) yy[i - a] = y[i] * 1e3; // mV
         const d = minmaxDecimate(tt, yy, Math.max(100, Math.round(width)));
-        out.lfp.push({ channel_id: c, probe_id: pid, t: d.t, y: d.y });
+        out.lfp.push({ channel_id: c, probe_id: pid, source_channel_id: Number(L.ids[j]), t: d.t, y: d.y });
       }
     }
 

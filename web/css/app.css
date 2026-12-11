@@ -129,7 +129,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 /* ------------------------------------------------------------ timeline */
 .timeline-bar { background: var(--panel); border-top: 1px solid var(--line); display: grid; grid-template-rows: 40px minmax(0, 1fr); min-height: 0; }
 .timeline-wrap { position: relative; min-height: 0; }
-.transport { display: flex; align-items: center; gap: 6px; padding: 4px 12px; }
+.transport { display: flex; align-items: center; gap: 6px; padding: 4px 12px; overflow-x: auto; scrollbar-width: none; }
+.nav-group { display: inline-flex; align-items: center; gap: 4px; }
+#goto { width: 150px; padding: 3px 8px; font-family: var(--mono); }
+body.sidebar-hidden .layout { grid-template-columns: 1fr; }
+body.sidebar-hidden .sidebar { display: none; }
 .clock { margin-left: auto; font-family: var(--mono); color: var(--muted); }
 #timeline { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: pointer; }
 

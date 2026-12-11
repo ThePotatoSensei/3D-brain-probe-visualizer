@@ -19,6 +19,7 @@
 </head>
 <body>
   <header class="topbar">
+    <button class="btn icon ghost" id="btn-sidebar" title="Show / hide the side panel" aria-label="Show or hide the side panel" aria-expanded="true">&#9776;</button>
     <div class="brand">
       <span class="logo" aria-hidden="true"></span>
       <span>Brain Probe Visualizer</span>
@@ -92,6 +93,13 @@
         <option value="2">2×</option>
         <option value="5">5×</option>
       </select>
+      <span class="nav-group">
+        <button class="btn small" data-step="-10" title="Back 10 s">&minus;10 s</button>
+        <button class="btn small" data-step="-1" title="Back 1 s">&minus;1 s</button>
+        <input id="goto" type="text" inputmode="decimal" placeholder="go to: 125.5 or 2:05" title="Type a time and press Enter (seconds, or minutes:seconds)">
+        <button class="btn small" data-step="1" title="Forward 1 s">+1 s</button>
+        <button class="btn small" data-step="10" title="Forward 10 s">+10 s</button>
+      </span>
       <button class="btn" id="btn-bookmark" title="Bookmark this moment (B)">+ Bookmark</button>
       <span class="clock" id="clock">0.000 s</span>
     </div>

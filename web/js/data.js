@@ -77,7 +77,7 @@ export class DataLoader {
         this._tPending = null;
         const buf = {
           key, t0: r.t0, t1: r.t1,
-          lfp: new Map(r.lfp.map((x) => [x.channel_id, { t: dec(x.t), y: dec(x.y) }])),
+          lfp: new Map(r.lfp.map((x) => [x.channel_id, { t: dec(x.t), y: dec(x.y), source: x.source_channel_id ?? x.channel_id }])),
           pop: new Map(r.pop.map((x) => [x.area, { t: dec(x.t), y: dec(x.y), n: x.n_units, of: x.of_units, loading: !!x.loading }])),
           spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete),
           running: { t: dec(r.running.t), y: dec(r.running.y) },

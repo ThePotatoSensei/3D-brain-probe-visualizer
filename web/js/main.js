@@ -174,9 +174,11 @@ function updateTraceRows() {
   for (const id of lfpChannelsForTraces()) {
     const i = index.get(id);
     const probe = meta.probes.find((p) => p.id === ch.probe_ids[i]);
+    const src = loader.traces?.lfp.get(id)?.source;
+    const via = src != null && src !== id && index.has(src) ? ` (LFP recorded at #${ch.depth_index[index.get(src)]})` : "";
     specs.push({
       key: `lfp-${id}`, kind: "lfp", channelId: id, unit: "mV", color: PALETTE[color++ % 2],
-      label: `${ch.areas[i] || "–"} LFP · ${probe?.name} #${ch.depth_index[i]}`,
+      label: `${ch.areas[i] || "–"} LFP · ${probe?.name} #${ch.depth_index[i]}${via}`,
       note: missing.has(id) ? lfpNote(missing.get(id), probe?.name) : undefined,
     });
   }
@@ -581,7 +583,7 @@ store.on(["datasets", "dataset"], () => {
       class: `${d.key === store.get("dataset") ? "active" : ""} ${d.available ? "" : "unavailable"}`,
       role: "tab", title: d.available ? d.description : d.reason,
     }, d.label);
-    b.addEventListener("click", () => { store.set({ dataset: d.key }); sidebar.showTab("sessions"); });
+    b.addEventListener("click", () => { store.set({ dataset: d.key }); sidebar.showTab("sessions"); setSidebar(true); });
     return b;
   }));
   storage.set("dataset", store.get("dataset"));
@@ -629,6 +631,33 @@ $("#btn-bookmark").addEventListener("click", () => addBookmark());
 $("#btn-preset-save").addEventListener("click", () => savePreset());
 $("#preset-file").addEventListener("change", (e) => { const f = e.target.files[0]; if (f) loadPreset(f); e.target.value = ""; });
 for (const b of document.querySelectorAll("[data-cam]")) b.addEventListener("click", () => brain.setView(b.dataset.cam));
+
+// quick navigation: jump buttons and a "go to" box (seconds, or m:ss, or h:mm:ss)
+for (const b of document.querySelectorAll("[data-step]")) {
+  b.addEventListener("click", () => seek(store.get("time") + Number(b.dataset.step), { pause: true }));
+}
+function parseTime(text) {
+  const parts = String(text).trim().replace(",", ".").split(":").map(Number);
+  if (!parts.length || parts.some((x) => !Number.isFinite(x))) return null;
+  return parts.reduce((acc, x) => acc * 60 + x, 0);
+}
+$("#goto").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const t = parseTime(e.target.value);
+  if (t == null) { toast("Type a time like 125.5 or 2:05"); return; }
+  seek(t, { pause: true });
+  e.target.value = "";
+  e.target.blur();
+});
+
+// hide / show the side panel (remembered; hidden by default on small screens)
+function setSidebar(show) {
+  document.body.classList.toggle("sidebar-hidden", !show);
+  $("#btn-sidebar").setAttribute("aria-expanded", String(show));
+  storage.set("sidebar", show);
+}
+setSidebar(storage.get("sidebar", window.innerWidth > 900));
+$("#btn-sidebar").addEventListener("click", () => setSidebar(document.body.classList.contains("sidebar-hidden")));
 
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input, select, textarea")) return;
