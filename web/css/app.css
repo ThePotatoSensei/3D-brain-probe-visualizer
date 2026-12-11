@@ -226,6 +226,11 @@ body.sidebar-hidden .sidebar { display: none; }
   .brand span:not(.logo), .top-actions .ghost { display: none; }
   .session-title { min-width: 60px; }
   .layout { grid-template-columns: minmax(0, 1fr); position: relative; }
+  /* legends and readout: smaller and out of each other's way */
+  .legend { font-size: 11px; max-width: calc(58% - 16px); min-width: 0; padding: 6px 8px; }
+  .legend .bar { width: 100%; }
+  .probe-legend { font-size: 11px; padding: 4px 8px; line-height: 1.25; max-width: 38%; }
+  #time-readout { top: 46px; max-width: calc(100% - 24px); right: auto; font-size: 12px; }
   .sidebar {
     position: absolute; z-index: 15; left: 0; top: 0; bottom: 0; width: min(92vw, 380px);
     box-shadow: 10px 0 30px #000a;

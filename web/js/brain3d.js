@@ -188,7 +188,6 @@ function fitLine(vs, pts) {
   return (v) => [m[0] + b[0] * (v - mv), m[1] + b[1] * (v - mv), m[2] + b[2] * (v - mv)];
 }
 
-const OUTSIDE_LABELS = new Set(["", "root", "none", "nan", "null", "out of brain", "outside"]);
 
 // ------------------------------------------------------------------ view
 export class Brain3D {
@@ -330,14 +329,35 @@ export class Brain3D {
         this.chValid[i] = 1;
       }
     }
-    // channels above the brain surface (Allen probes stick out of the brain):
-    // no area label of their own and outside the brain mesh
-    for (let i = 0; i < n; i++) {
-      if (!this.chValid[i]) continue;
-      const label = String(ch.areas[i] || "").toLowerCase();
-      if (!OUTSIDE_LABELS.has(label)) continue;
-      const inside = this.isInside ? this.isInside(this.chPos[i * 3], this.chPos[i * 3 + 1], this.chPos[i * 3 + 2]) : label !== "";
-      if (!inside) this.chOutside[i] = 1;
+    // channels above the brain surface (Allen probes stick out of the brain).
+    // Decided by the brain shape only: area labels for those channels differ
+    // between datasets. Walk each probe from the top down and mark channels until
+    // the shank is inside the brain; a channel counts as inside when it, or a point
+    // 50 µm further down the shank, is inside (registration is not exact).
+    if (this.isInside) {
+      for (const p of meta.probes) {
+        const idx = [];
+        for (let i = 0; i < n; i++) if (ch.probe_ids[i] === p.id && this.chValid[i]) idx.push(i);
+        if (idx.length < 2) continue;
+        idx.sort((a, b) => along(b) - along(a)); // top first
+        const top = idx[0], tip = idx[idx.length - 1];
+        const d = [0, 1, 2].map((k) => this.chPos[tip * 3 + k] - this.chPos[top * 3 + k]);
+        const len = Math.hypot(...d) || 1;
+        const down = d.map((x) => (x / len) * 0.05);
+        const inside = (i) => {
+          const x = this.chPos[i * 3], y = this.chPos[i * 3 + 1], z = this.chPos[i * 3 + 2];
+          return this.isInside(x, y, z) || this.isInside(x + down[0], y + down[1], z + down[2]);
+        };
+        let run = 0;
+        const mark = [];
+        for (const i of idx) {
+          if (inside(i)) { if (++run >= 3) break; } else { run = 0; }
+          mark.push(i);
+        }
+        // the last few channels before the shank went in are inside: keep them
+        for (const i of mark.slice(0, Math.max(0, mark.length - (run - 1)))) this.chOutside[i] = 1;
+        if (mark.length === idx.length) for (const i of idx) this.chOutside[i] = 0; // probe never enters: show it all
+      }
     }
     this.probeColor = new Map(meta.probes.map((p, i) => [p.id, PROBE_COLORS[i % PROBE_COLORS.length]]));
     // dense probes (384 sites, ~20 µm apart) get smaller dots so they stay readable
