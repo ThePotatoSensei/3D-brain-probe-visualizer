@@ -34,7 +34,8 @@ export function lfpDownloadCard(ctx) {
   const { meta } = ctx;
   const D = meta.duration;
   const el = h("div", { class: "card lfp-dl" }, h("b", {}, "Keep LFP on this device"), h("div", { class: "muted" }, "Checking the probe files…"));
-  let plan = null, job = null, timer = null;
+  let plan = null, job = null, timer = null, jobStart = 0, measuring = false;
+  const estEl = h("div", { class: "lfp-est" });
 
   // ----- choices
   const state = {
@@ -80,16 +81,60 @@ export function lfpDownloadCard(ctx) {
     return [...set];
   }
 
+  // what the current choice means: size on the device, LFP still to fetch, time
   function estimate() {
+    const B = plan.block_s;
+    const ks = new Set();
+    for (const [a, b] of ranges()) for (let k = Math.max(0, Math.floor(a / B)); k * B < b; k++) ks.add(k);
     const secs = ranges().reduce((s, [a, b]) => s + (b - a), 0);
-    let bytes = 0;
+    let bytes = 0, fetchSecs = 0, storedSecs = 0, n = 0;
     for (const p of plan.probes) {
       if (!state.probes.has(p.id) || !p.nch) continue;
+      n++;
+      const have = new Set(p.stored_ks || []);
+      let missing = 0;
+      for (const k of ks) if (!have.has(k)) missing++;
       const c = channelsFor(p);
       const nch = c ? c.length : p.nch;
-      bytes += secs * p.fs * (nch * BYTES_PER_SAMPLE + 8);
+      fetchSecs += missing * B;
+      storedSecs += (ks.size - missing) * B;
+      bytes += missing * B * p.fs * (nch * BYTES_PER_SAMPLE + 8);
     }
-    return { secs, bytes };
+    const speed = plan.speed?.lfpPerSecond;
+    const wait = speed ? fetchSecs / speed / Math.max(1, Math.min(2, n)) : null; // two probes at a time
+    return { secs, bytes, fetchSecs, storedSecs, wait, n, speed };
+  }
+
+  async function measure() {
+    if (measuring || plan.speed) return;
+    const p = plan.probes.find((x) => state.probes.has(x.id) && x.nch) || plan.probes.find((x) => x.nch);
+    if (!p) return;
+    measuring = true;
+    updateEstimate();
+    try { plan.speed = await api.measureLfp(ctx.ds, ctx.sid, p.id); } catch { plan.speed = null; }
+    measuring = false;
+    updateEstimate();
+  }
+
+  let free = null;
+  navigator.storage?.estimate?.().then((e) => { free = e.quota - e.usage; updateEstimate(); }).catch(() => {});
+
+  function updateEstimate() {
+    if (!plan || job) return;
+    const e = estimate();
+    const tooBig = free != null && e.bytes > free * 0.9;
+    const time = e.wait != null ? `about ${fmtDur(Math.max(1, e.wait))} to download` : measuring ? "measuring your connection…" : "";
+    estEl.replaceChildren(
+      h("div", { class: `big${tooBig ? " warn-text" : ""}` }, e.fetchSecs ? `≈ ${fmtBytes(e.bytes)} · ${time}` : e.secs ? "All of this is already on this device" : "Choose a stretch of time"),
+      h("div", { class: "muted small" }, [
+        `${e.n} probe${e.n === 1 ? "" : "s"} × ${fmtDur(e.secs)} of LFP`,
+        e.storedSecs ? `${fmtDur(e.storedSecs / Math.max(1, e.n))} of it already stored` : null,
+        e.speed ? `your connection: 1 min of LFP ≈ ${fmtDur(60 / e.speed)} per probe` : null,
+        free != null ? `${fmtBytes(free)} free for this site` : null,
+      ].filter(Boolean).join(" · ")),
+      ...(tooBig ? [h("div", { class: "warn-text small" }, "Not enough free space: pick fewer probes, less time or fewer channels.")] : []));
+    const go = el.querySelector(".lfp-go");
+    if (go) go.disabled = !e.fetchSecs || tooBig;
   }
 
   // ----- drawing
@@ -107,7 +152,7 @@ export function lfpDownloadCard(ctx) {
     if (job) {
       const frac = job.total ? job.done / job.total : 0;
       rows.push(
-        h("div", {}, job.status === "running" ? `Downloading… ${Math.round(frac * 100)}% · ${fmtBytes(job.bytes || 0)}` : job.status === "done" ? `Done · ${fmtBytes(job.bytes || 0)} stored${job.skipped ? ` (${job.skipped} parts were already here)` : ""}` : `Stopped${job.error ? `: ${job.error}` : ""}`),
+        h("div", {}, job.status === "running" ? `Downloading… ${Math.round(frac * 100)}% · ${fmtBytes(job.bytes || 0)}${timeLeft(frac)}` : job.status === "done" ? `Done · ${fmtBytes(job.bytes || 0)} stored${job.skipped ? ` (${job.skipped} parts were already here)` : ""}` : `Stopped${job.error ? `: ${job.error}` : ""}`),
         h("div", { class: "progress" }, h("div", { style: { width: `${Math.round(frac * 100)}%` } })));
       if (job.status === "running") rows.push(h("button", { class: "btn small", onclick: async () => { await api.cancelJob(job.id); } }, "Stop"));
       else rows.push(h("button", { class: "btn small", onclick: () => { job = null; render(); } }, "Download more"));
@@ -127,7 +172,7 @@ export function lfpDownloadCard(ctx) {
 
     // time
     const mins = h("input", { type: "number", min: 1, max: 600, value: state.minutes, style: { width: "64px" } });
-    mins.addEventListener("change", () => { state.minutes = Math.max(1, +mins.value || 5); render(); });
+    mins.addEventListener("input", () => { state.minutes = Math.max(1, +mins.value || 1); updateEstimate(); });
     const epochBox = h("div", { class: "radio-group", style: { marginLeft: "22px" } });
     if (state.when === "epochs") {
       for (const name of epochNames) {
@@ -138,8 +183,8 @@ export function lfpDownloadCard(ctx) {
     }
     const from = h("input", { type: "text", placeholder: "from 10:00", value: state.from, style: { width: "90px" } });
     const to = h("input", { type: "text", placeholder: "to 25:00", value: state.to, style: { width: "90px" } });
-    from.addEventListener("change", () => { state.from = from.value; render(); });
-    to.addEventListener("change", () => { state.to = to.value; render(); });
+    from.addEventListener("input", () => { state.from = from.value; updateEstimate(); });
+    to.addEventListener("input", () => { state.to = to.value; updateEstimate(); });
     rows.push(h("div", { class: "section-title" }, "Time"), h("div", { class: "radio-group" },
       radio("when", "around", "Around the cursor: ± ", h("span", {}, mins, " min")),
       radio("when", "epochs", "Stimulus blocks"), epochBox,
@@ -153,18 +198,19 @@ export function lfpDownloadCard(ctx) {
       radio("channels", "all", "All LFP channels"),
       radio("channels", "traces", `Only the channels in the traces (${nTrace})`)));
 
-    // size
-    const { secs, bytes } = estimate();
-    let free = null;
-    try { const e = await navigator.storage.estimate(); free = e.quota - e.usage; } catch { /* unknown */ }
-    const tooBig = free != null && bytes > free * 0.9;
-    rows.push(h("div", { class: tooBig ? "warn-text" : "" },
-      `About ${fmtBytes(bytes)} for ${state.probes.size} probe${state.probes.size === 1 ? "" : "s"} × ${fmtDur(secs)}`,
-      free != null ? h("span", { class: "muted" }, ` · ${fmtBytes(free)} free for this site`) : null));
-    const go = h("button", { class: "btn primary", disabled: !state.probes.size || !secs || tooBig }, "Download");
+    // live estimate
+    const go = h("button", { class: "btn primary lfp-go" }, "Download");
     go.addEventListener("click", start);
-    rows.push(h("div", { class: "row", style: { marginTop: "6px" } }, go));
+    rows.push(estEl, h("div", { class: "row", style: { marginTop: "6px" } }, go));
     el.replaceChildren(...rows);
+    updateEstimate();
+    measure();
+  }
+
+  function timeLeft(frac) {
+    const el2 = (Date.now() - jobStart) / 1000;
+    if (frac < 0.03 || el2 < 3) return " · working out the time left…";
+    return ` · about ${fmtDur(Math.max(1, (el2 / frac) * (1 - frac)))} left`;
   }
 
   async function start() {
@@ -173,6 +219,7 @@ export function lfpDownloadCard(ctx) {
     try {
       const r = await api.downloadLfp(ctx.ds, ctx.sid, { ranges: ranges(), channels });
       job = { id: r.job_id, status: "running", done: 0, total: 1 };
+      jobStart = Date.now();
       render();
       timer = setInterval(poll, 800);
     } catch (e) { toast(`LFP download failed: ${e.message}`, "error"); }

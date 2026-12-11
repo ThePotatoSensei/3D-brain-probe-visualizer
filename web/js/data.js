@@ -55,14 +55,14 @@ export class DataLoader {
   // ----------------------------------------------------------------- traces
   // Two requests: everything stored on the device (spikes, behaviour, stimuli)
   // comes back at once; LFP, which may have to be streamed, follows on its own.
-  ensureTraces({ time, window, lfp, spikeChannels = [], spectro = [], areas, band, goodOnly, playing, duration, width }) {
+  ensureTraces({ time, window, lfp, spikeChannels = [], spectro = [], runMax = 5, areas, band, goodOnly, playing, duration, width }) {
     if (!this.session) return;
     const [w0, w1] = window;
     const span = w1 - w0;
     const range = () => [Math.max(0, playing ? w0 - 0.25 * span : w0 - span), Math.min(duration, playing ? w1 + 2.75 * span : w1 + span)];
     const covers = (b) => b && w0 >= b.t0 - 1e-6 && w1 <= b.t1 + 1e-6 && !(playing && w1 > b.t1 - 0.5 * span && b.t1 < duration);
     const { dataset, id } = this.session;
-    this._lfpWanted = JSON.stringify({ lfp, band, spectro });
+    this._lfpWanted = JSON.stringify({ lfp, band, spectro, runMax });
 
     // ---- fast part
     const fastKey = JSON.stringify({ spikeChannels, areas, goodOnly });
@@ -102,7 +102,9 @@ export class DataLoader {
 
     // ---- LFP
     if (!lfp.length) { this.lfpBuf = null; this._lAbort?.abort(); this._lPending = null; return; }
-    const lfpKey = this._lfpWanted;
+    // LFP is thinned to the screen width: when the window gets much shorter
+    // (zooming in), fetch again at full detail instead of stretching old points
+    const lfpKey = `${this._lfpWanted}|${Math.round(Math.log2(span) * 2)}`;
     const L = this.lfpBuf, lp = this._lPending;
     if ((L && L.key === lfpKey && covers(L)) || (lp && lp.key === lfpKey && covers(lp))) return;
     const [t0, t1] = range();
@@ -111,7 +113,7 @@ export class DataLoader {
     this._lAbort = ctrl;
     this._lPending = { key: lfpKey, t0, t1 };
     this._emit(); // shows "loading LFP"
-    api.traces(dataset, id, { t0, t1, lfp, band, good_only: goodOnly, width: Math.round(width * 3), spectro }, ctrl.signal)
+    api.traces(dataset, id, { t0, t1, lfp, band, good_only: goodOnly, width: Math.round(width * 3), spectro, run_max: runMax }, ctrl.signal)
       .then((r) => {
         if (ctrl.signal.aborted) return;
         this._lPending = null;
@@ -119,7 +121,7 @@ export class DataLoader {
           key: lfpKey, t0: r.t0, t1: r.t1, missing: r.missing,
           spectro: new Map((r.spectro || []).map((x) => {
             const t = dec(x.t), f = dec(x.f);
-            return [x.channel_id, { t, f, db: dec(x.db), nf: f.length, ripples: x.ripples || [] }];
+            return [x.channel_id, { t, f, db: dec(x.db), nf: f.length, ripples: x.ripples || [], rejected: x.rejected || null, baselineS: x.baseline_s ?? null }];
           })),
           lfp: new Map(r.lfp.map((x) => [x.channel_id, { t: dec(x.t), y: dec(x.y), source: x.source_channel_id ?? x.channel_id }])),
         };
@@ -135,7 +137,7 @@ export class DataLoader {
 
   _emit() {
     if (!this.fast) return;
-    const L = this.lfpBuf && this.lfpBuf.key === this._lfpWanted ? this.lfpBuf : null;
+    const L = this.lfpBuf && this.lfpBuf.key.startsWith(`${this._lfpWanted}|`) ? this.lfpBuf : null;
     const buf = {
       ...this.fast,
       lfp: L ? L.lfp : new Map(),

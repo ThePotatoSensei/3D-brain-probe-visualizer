@@ -71,7 +71,14 @@ async function copyDiagnostics() {
         tip: ax && fromScene(ax.tip), entry: ax && fromScene(ax.entry), top: ax && fromScene(ax.top), areas,
       };
     });
-    out.closeProbes = brain.probeClashes().map((c) => ({ a: c.a, b: c.b, um: Math.round(c.dist * 1000) }));
+    // probes that meet: where, and the channels of each probe closest to that spot (raw Allen coordinates)
+    out.closeProbes = brain.probeClashes().map((c) => {
+      const near = (pid) => ch.ids.map((_, i) => i).filter((i) => ch.probe_ids[i] === pid)
+        .map((i) => ({ i, d: Math.hypot((ch.ap[i] ?? NaN) - c.at.ap, (ch.dv[i] ?? NaN) - c.at.dv, (ch.lr[i] ?? NaN) - c.at.lr) }))
+        .sort((x, y) => (Number.isFinite(x.d) ? x.d : 1e9) - (Number.isFinite(y.d) ? y.d : 1e9)).slice(0, 4)
+        .map(({ i, d }) => ({ id: ch.ids[i], depth: ch.depth_index[i], vertical: ch.vertical?.[i] ?? null, ap: ch.ap[i], dv: ch.dv[i], lr: ch.lr[i], area: ch.areas[i], um: Math.round(d) }));
+      return { a: c.a, b: c.b, um: Math.round(c.dist * 1000), at: c.at, channelsA: near(c.a), channelsB: near(c.b) };
+    });
     const f = loader.fast, lb = loader.lfpBuf;
     out.traces = {
       window: traceWindow(), rows: traceChannels(),
@@ -314,7 +321,10 @@ function updateTraceRows() {
       note, ripples: st.rows.ripples,
     });
     if (st.rows.spectro && sg) {
-      specs.push({ key: `sg-${id}`, kind: "spectro", channelId: id, lfpId, color: "#aab4c4", ripples: st.rows.ripples, label: `spectrogram · 2–300 Hz (power × frequency)` });
+      const rj = sg.rejected, why = rj && (rj.running || rj.broadband)
+        ? ` · not counted: ${[rj.running ? `${rj.running} while running` : null, rj.broadband ? `${rj.broadband} broadband (spikes)` : null].filter(Boolean).join(", ")}` : "";
+      specs.push({ key: `sg-${id}`, kind: "spectro", channelId: id, lfpId, color: "#aab4c4", ripples: st.rows.ripples,
+        label: `spectrogram · 2–300 Hz${st.rows.ripples ? ` · ripples: peak > 5 SD of ${sg.baselineS ?? "?"} s baseline, mouse below ${st.runThreshold} cm/s${why}` : ""}` });
     }
   }
   for (const area of popAreasForTraces()) {
@@ -344,6 +354,7 @@ function traceRequest() {
     spikeChannels: rows.channelSpikes ? chans.map((c) => c.id) : [],
     // spectrogram + ripple detection for the first few channels (it costs a bit)
     spectro: rows.spectro || rows.ripples ? lfp.slice(0, 6) : [],
+    runMax: store.get("settings").runThreshold,
   };
 }
 
@@ -396,7 +407,7 @@ function renderProbeLegend() {
     eye.addEventListener("click", () => toggleHidden("probes", p.id, !off));
     const mine = clashes.filter((c) => c.a === p.id || c.b === p.id);
     const warn = mine.length ? h("span", {
-      class: "warn", title: mine.map((c) => `Passes ${Math.round(c.dist * 1000)} µm from ${name(c.a === p.id ? c.b : c.a)} in the Allen positions. Shanks are 70 µm wide, so the two would touch: one of the two placements is probably off`).join("\n"),
+      class: "warn", title: mine.map((c) => `Passes ${Math.round(c.dist * 1000)} µm from ${name(c.a === p.id ? c.b : c.a)} (at AP ${c.at.ap}, DV ${c.at.dv}, LR ${c.at.lr} µm) in the Allen positions. Shanks are 70 µm wide, so the two would touch: one of the two placements is probably off`).join("\n"),
     }, "⚠") : null;
     return h("div", { class: off ? "off" : "" }, eye, h("span", { class: "name" }, p.name), warn,
       h("span", { class: "muted" }, p.lfp ? "LFP" : "no LFP"),

@@ -3,7 +3,7 @@
 // probe files. Produces the same shapes as the Python server's API, so the
 // viewer works unchanged with either backend.
 
-import { bandpass, bandRange, detectRipples, gaussianSmooth, lowerBound, meanBins, minmaxDecimate, rng, spectrogram } from "./signal.js";
+import { bandpass, bandRange, detectRipples, gaussianSmooth, lowerBound, meanBins, minmaxDecimate, rippleEnvelope, rng, robustStats, spectrogram } from "./signal.js";
 
 const goodUnit = (isi, pres, amp) =>
   (Number.isFinite(isi) ? isi < 0.5 : true) && (Number.isFinite(pres) ? pres > 0.9 : true) && (Number.isFinite(amp) ? amp < 0.1 : true);
@@ -161,7 +161,46 @@ export class BrowserSession {
     return out;
   }
 
-  async traces({ t0, t1, lfp = [], areas = [], band = "none", width = 1200, good_only = true, spike_channels = "", spike_radius = 2, spectro = "" }) {
+  // Ripple baseline per LFP channel: envelope values from every 5-s piece seen so
+  // far (each piece once), at least 20 s around the first look.
+  async _rippleBaseline(pid, chId, near) {
+    if (!this._ripBase) this._ripBase = new Map();
+    let b = this._ripBase.get(chId);
+    if (!b) { b = { seen: new Set(), sample: [], stats: null }; this._ripBase.set(chId, b); }
+    if (b.seen.size < 4) {
+      const L = await this.svc.lfp(pid, Math.max(0, near - 10), Math.min(this.duration, near + 10));
+      this._addBaseline(b, L, chId);
+    }
+    return b;
+  }
+
+  _addBaseline(b, L, chId) {
+    const n = L.t.length;
+    const j = Array.from(L.ids, Number).indexOf(chId);
+    if (j < 0 || n < 100) return;
+    const env = rippleEnvelope(L.data.subarray(j * n, (j + 1) * n), L.fs);
+    const edge = Math.round(L.fs * 0.1); // filter edges are unreliable
+    let added = false;
+    for (let i = edge; i < n - edge; i++) {
+      const k = Math.floor(L.t[i] / 5);
+      if (b.seen.has(k) && !b.fresh?.has(k)) continue;
+      (b.fresh ||= new Set()).add(k);
+      if (i % 4 === 0) { b.sample.push(env[i]); added = true; }
+    }
+    for (const k of b.fresh || []) b.seen.add(k);
+    b.fresh = null;
+    if (b.sample.length > 400000) b.sample = b.sample.filter((_, i) => i % 2 === 0);
+    if (added) b.stats = robustStats(b.sample);
+  }
+
+  _speedAt(t) {
+    const r = this.running;
+    if (!r.t.length) return null;
+    const i = Math.min(r.t.length - 1, lowerBound(r.t, t));
+    return r.v[i];
+  }
+
+  async traces({ t0, t1, lfp = [], areas = [], band = "none", width = 1200, good_only = true, spike_channels = "", spike_radius = 2, spectro = "", run_max = 5 }) {
     t0 = Math.max(0, +t0); t1 = Math.min(+t1, this.duration);
     const out = { t0, t1, lfp: [], pop: [], missing: [] };
     const br = bandRange(band);
@@ -205,7 +244,14 @@ export class BrowserSession {
           // time x frequency picture and ripple events, from the raw (unfiltered) signal
           const raw = L.data.subarray(j * n, (j + 1) * n);
           const sg = spectrogram(L.t, raw, L.fs, { t0, t1, cols: Math.min(400, Math.round(width / 3)) });
-          out.spectro.push({ channel_id: c, t: sg.t, f: sg.f, db: sg.db, ripples: detectRipples(L.t, raw, L.fs).filter((r) => r.peak >= t0 && r.peak <= t1) });
+          const base = await this._rippleBaseline(pid, Number(L.ids[j]), (t0 + t1) / 2);
+          this._addBaseline(base, L, Number(L.ids[j]));
+          const det = detectRipples(L.t, raw, L.fs, { stats: base.stats, speedAt: this.running.t.length ? (x) => this._speedAt(x) : null, runMax: +run_max });
+          out.spectro.push({
+            channel_id: c, t: sg.t, f: sg.f, db: sg.db,
+            ripples: det.events.filter((r) => r.peak >= t0 && r.peak <= t1), rejected: det.rejected,
+            baseline_s: base.seen.size * 5,
+          });
         }
         const a = lowerBound(L.t, t0), b = lowerBound(L.t, t1 + 1e-9);
         const tt = L.t.subarray(a, b);

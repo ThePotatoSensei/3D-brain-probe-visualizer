@@ -351,7 +351,7 @@ export class TracePanel {
       const hz = Math.exp(Math.log(im.F1) - (y / r.height) * (Math.log(im.F1) - Math.log(im.F0)));
       const t = plot.posToVal(x, "x");
       const rip = sg.ripples.find((q) => t >= q.start - 0.01 && t <= q.stop + 0.01);
-      return `${hz.toFixed(hz < 20 ? 1 : 0)} Hz at ${t.toFixed(3)} s${rip ? ` · ripple, ${rip.freq} Hz, ${Math.round((rip.stop - rip.start) * 1000)} ms` : ""}`;
+      return `${hz.toFixed(hz < 20 ? 1 : 0)} Hz at ${t.toFixed(3)} s${rip ? ` · ripple: ~${rip.freq} Hz, ${Math.round((rip.stop - rip.start) * 1000)} ms, peak ${rip.sd} SD above baseline` : ""}`;
     }
     if (spec.kind === "lfp" && this._lanes(spec) && this.buffer?.chSpikes) {
       const lanes = this._lanes(spec), rasterTop = r.height - (this._rasterPx(spec) - 3);
@@ -432,7 +432,7 @@ export class TracePanel {
         if (x < left || x > left + width) continue;
         const xa = u.valToPos(r.start, "x", true), xb = u.valToPos(r.stop, "x", true);
         ctx.fillRect(xa, top, Math.max(2 * px, xb - xa), 3 * px);
-        ctx.fillText(`ripple ${r.freq} Hz`, x + 4 * px, top + 13 * px);
+        ctx.fillText(`ripple ~${r.freq} Hz · ${r.sd} SD`, x + 4 * px, top + 13 * px);
       }
     }
 

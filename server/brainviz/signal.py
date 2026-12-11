@@ -155,15 +155,28 @@ def spectrogram(t: np.ndarray, x: np.ndarray, fs: float, t0: float, t1: float, c
     return t[np.clip(centres, 0, len(t) - 1)], f, db.astype(np.float32)
 
 
-def detect_ripples(t: np.ndarray, x: np.ndarray, fs: float, lo=150.0, hi=250.0, sd=3.0, min_dur=0.015):
-    """150-250 Hz envelope above mean + 3 SD for >= 15 ms -> [{start, stop, peak, freq}]."""
-    if len(x) < fs * 0.2:
-        return []
-    band = bandpass(np.asarray(x, float)[None, :], fs, lo, hi)[0]
-    env = envelope(band[None, :])[0]
-    m, s = env.mean(), env.std()
-    thr, edge = m + sd * s, m + s
-    out, i = [], 0
+def ripple_baseline(x: np.ndarray, fs: float) -> dict:
+    """Median and robust SD (MAD x 1.4826) of the 150-250 Hz envelope."""
+    env = envelope(bandpass(np.asarray(x, float)[None, :], fs, 150, 250))[0]
+    edge = int(fs * 0.1)
+    env = env[edge: len(env) - edge] if len(env) > 3 * edge else env
+    med = float(np.median(env))
+    return {"median": med, "sd": max(1e-12, float(np.median(np.abs(env - med)) * 1.4826)), "seconds": len(env) / fs}
+
+
+def detect_ripples(t, x, fs, stats, speed_at=None, run_max=np.inf, peak_sd=5.0, edge_sd=2.0):
+    """Same rules as the website: peak > 5 SD of a longer baseline, edges at 2 SD,
+    20-300 ms, mouse still, narrowband (150-250 Hz above 300-500 Hz), frequency
+    from zero crossings in 100-300 Hz. -> (events, rejected)"""
+    out, rej = [], {"running": 0, "broadband": 0}
+    if stats is None or len(x) < fs * 0.2:
+        return out, rej
+    x = np.asarray(x, float)[None, :]
+    env = envelope(bandpass(x, fs, 150, 250))[0]
+    fast = envelope(bandpass(x, fs, 300, min(500, fs * 0.45)))[0]
+    wide = bandpass(x, fs, 100, 300)[0]
+    thr, edge = stats["median"] + peak_sd * stats["sd"], stats["median"] + edge_sd * stats["sd"]
+    i = 0
     while i < len(env):
         if env[i] < thr:
             i += 1
@@ -173,12 +186,21 @@ def detect_ripples(t: np.ndarray, x: np.ndarray, fs: float, lo=150.0, hi=250.0, 
             a -= 1
         while b < len(env) - 1 and env[b + 1] > edge:
             b += 1
-        if t[b] - t[a] >= min_dur:
-            pk = a + int(np.argmax(env[a: b + 1]))
-            zc = int(np.sum(np.diff(np.signbit(band[a: b + 1])) != 0))
-            if out and t[a] - out[-1]["stop"] < 0.015:
-                out[-1]["stop"] = float(t[b])
-            else:
-                out.append({"start": float(t[a]), "stop": float(t[b]), "peak": float(t[pk]), "freq": round(zc / 2 / max(1e-6, t[b] - t[a]))})
         i = b + 1
-    return out
+        dur = t[b] - t[a]
+        if dur < 0.02 or dur > 0.3:
+            continue
+        if env[a: b + 1].sum() < 2 * fast[a: b + 1].sum():
+            rej["broadband"] += 1
+            continue
+        pk = a + int(np.argmax(env[a: b + 1]))
+        if speed_at is not None and speed_at(t[pk]) > run_max:
+            rej["running"] += 1
+            continue
+        if out and t[a] - out[-1]["stop"] < 0.015:
+            out[-1]["stop"] = float(t[b])
+            continue
+        zc = int(np.sum(np.diff(np.signbit(wide[a: b + 1])) != 0))
+        out.append({"start": float(t[a]), "stop": float(t[b]), "peak": float(t[pk]), "freq": round(zc / 2 / dur),
+                    "sd": round(float((env[pk] - stats["median"]) / stats["sd"]), 1)})
+    return out, rej

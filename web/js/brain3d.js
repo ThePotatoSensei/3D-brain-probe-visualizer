@@ -176,11 +176,14 @@ function insideTester(pos, faces) {
 }
 
 // shortest distance between segments p1-q1 and p2-q2
-function segmentDistance(p1, q1, p2, q2) {
+function segmentDistance(p1, q1, p2, q2) { return segmentClosest(p1, q1, p2, q2).d; }
+
+// closest points of two segments: {d, a, b}
+function segmentClosest(p1, q1, p2, q2) {
   const d1 = q1.clone().sub(p1), d2 = q2.clone().sub(p2), r = p1.clone().sub(p2);
   const a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(r);
   let s = 0, t = 0;
-  if (a < 1e-12 && e < 1e-12) return r.length();
+  if (a < 1e-12 && e < 1e-12) return { d: r.length(), a: p1.clone(), b: p2.clone() };
   if (a < 1e-12) t = Math.min(1, Math.max(0, f / e));
   else {
     const c = d1.dot(r);
@@ -192,7 +195,8 @@ function segmentDistance(p1, q1, p2, q2) {
       if (t < 0) { t = 0; s = Math.min(1, Math.max(0, -c / a)); } else if (t > 1) { t = 1; s = Math.min(1, Math.max(0, (b - c) / a)); }
     }
   }
-  return p1.clone().addScaledVector(d1, s).sub(p2.clone().addScaledVector(d2, t)).length();
+  const ca = p1.clone().addScaledVector(d1, s), cb = p2.clone().addScaledVector(d2, t);
+  return { d: ca.clone().sub(cb).length(), a: ca, b: cb };
 }
 
 // straight line through a probe's channels: position = a + b·v (least squares per axis)
@@ -499,8 +503,8 @@ export class Brain3D {
     const axes = [...(this.probeAxes || new Map()).entries()];
     for (let a = 0; a < axes.length; a++) {
       for (let b = a + 1; b < axes.length; b++) {
-        const d = segmentDistance(axes[a][1].tip, axes[a][1].entry, axes[b][1].tip, axes[b][1].entry);
-        if (d < limit) out.push({ a: axes[a][0], b: axes[b][0], dist: d });
+        const c = segmentClosest(axes[a][1].tip, axes[a][1].entry, axes[b][1].tip, axes[b][1].entry);
+        if (c.d < limit) out.push({ a: axes[a][0], b: axes[b][0], dist: c.d, at: fromScene(c.a.clone().add(c.b).multiplyScalar(0.5)) });
       }
     }
     return out;

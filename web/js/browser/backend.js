@@ -584,9 +584,31 @@ export const browserApi = {
       let info = null;
       try { const w = cur.viewWorker(p.id); await w.ready; info = await w.call("lfpInfo", { key: "lfp" }); } catch (e) { info = { error: e.message }; }
       probes.push({ id: Number(p.id), name: p.name, nch: info?.nch ?? null, ids: info?.ids ?? [], fs: info?.fs ?? 1250,
-        error: info?.error || null, stored: cur.blocks.storedFor(Number(p.id)) });
+        error: info?.error || null, stored: cur.blocks.storedFor(Number(p.id)),
+        stored_ks: [...(cur.blocks.stored.get(Number(p.id))?.keys() || [])] });
     }
-    return { block_s: LFP_BLOCK_S, probes };
+    return { block_s: LFP_BLOCK_S, probes, speed: cur.lfpSpeed || null };
+  },
+
+  // How fast LFP comes from the archive on this connection: read 30 s of one
+  // probe with a fresh reader and time it. -> seconds of LFP per second of waiting
+  async measureLfp(ds, sid, pid) {
+    const cur = await openSession(ds, sid);
+    const probe = cur.record.probes.find((p) => Number(p.id) === Number(pid) && p.url);
+    if (!probe) throw new ApiError(404, "No LFP file for that probe");
+    const w = new WorkerRPC(workerUrl("nwb-worker.js"));
+    try {
+      await w.call("open", { key: "m", url: probe.url });
+      const info = await w.call("lfpInfo", { key: "m" });
+      const dur = info.n / (info.fs || 1250);
+      const t0 = Math.random() * Math.max(1, dur - 40);
+      await w.call("lfp", { key: "m", t0, t1: t0 + 1 }); // warm up: file index
+      const a = performance.now();
+      await w.call("lfp", { key: "m", t0: t0 + 5, t1: t0 + 35 });
+      const secs = (performance.now() - a) / 1000;
+      cur.lfpSpeed = { lfpPerSecond: 30 / Math.max(0.05, secs), measuredAt: Date.now(), probe: probe.name };
+      return cur.lfpSpeed;
+    } finally { w.terminate(); }
   },
 
   // ranges: [[t0, t1], ...] seconds; channels: {probeId: [ids] | null (all)}
@@ -617,9 +639,17 @@ export const browserApi = {
               const pid = queue.shift();
               const keep = channels[pid] ? new Set(channels[pid].map(Number)) : null;
               const nFull = plan.probes.find((p) => p.id === pid)?.nch || 0;
+              const began = performance.now();
+              let fetched = 0;
               await cur.blocks.download(pid, list, keep, nFull, reader, (size, skip) => {
                 done++; if (skip) skipped++; bytes += size;
-                progress({ done, skipped, bytes });
+                if (!skip) {
+                  // seconds of LFP per second of waiting, for one reader (two run side by side)
+                  fetched++;
+                  const secs = (performance.now() - began) / 1000;
+                  if (secs > 2) cur.lfpSpeed = { lfpPerSecond: (fetched * LFP_BLOCK_S) / secs, measuredAt: Date.now(), probe: "download" };
+                }
+                progress({ done, skipped, bytes, speed: cur.lfpSpeed?.lfpPerSecond ?? null });
               }, () => job.stopped);
             }
           }));

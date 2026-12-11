@@ -270,3 +270,5 @@ body.traces-right .splitter { cursor: col-resize; }
 .stim-panel.compact { width: 136px; }
 .stim-panel.compact canvas { width: 128px; height: 80px; }
 .stim-panel.compact .cap { font-size: 10px; }
+.lfp-est { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.lfp-est .big { font-weight: 600; }

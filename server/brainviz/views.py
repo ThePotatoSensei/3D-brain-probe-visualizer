@@ -8,7 +8,7 @@ import numpy as np
 from .datasets.base import NotCached, SessionData
 from .encode import clean, enc
 from .signal import (band_range, bandpass, bin_spikes, detect_ripples, envelope, gaussian_smooth, mean_bins,
-                     minmax_decimate, spectrogram)
+                     minmax_decimate, ripple_baseline, spectrogram)
 
 
 class SessionView:
@@ -126,6 +126,18 @@ class SessionView:
         return clean(out)
 
     # ---------------------------------------------------------------- traces
+    def _ripple_baseline(self, pid, cid, near, fs):
+        """Ripple-band baseline from 60 s of this channel around the first look (files are local)."""
+        cache = self.__dict__.setdefault("_rip_base", {})
+        if cid not in cache:
+            try:
+                t, data, ids = self.s.lfp(pid, max(0.0, near - 30), min(self.s.duration, near + 30), [cid])
+                row = list(ids).index(cid) if cid in list(ids) else 0
+                cache[cid] = ripple_baseline(data[row], fs) if len(t) > fs else None
+            except Exception:  # noqa: BLE001 - no baseline means no ripples, not an error
+                cache[cid] = None
+        return cache[cid]
+
     def units_near(self, channel_id: int, radius: int = 2, good_only: bool = True) -> list[int]:
         """Units whose peak site is within `radius` sites of the channel, on the same probe."""
         ch = self.s.channels
@@ -141,7 +153,7 @@ class SessionView:
         return out
 
     def traces(self, t0, t1, lfp_channels=(), areas=(), band="none", width=1200, good_only=True,
-               pop_bin=0.005, pop_sigma=0.01, spike_channels=(), spike_radius=2, spectro=()) -> dict:
+               pop_bin=0.005, pop_sigma=0.01, spike_channels=(), spike_radius=2, spectro=(), run_max=5.0) -> dict:
         s = self.s
         t0, t1 = max(0.0, float(t0)), min(float(t1), s.duration)
         out = {"t0": t0, "t1": t1, "lfp": [], "pop": [], "missing": []}
@@ -168,8 +180,14 @@ class SessionView:
             for i, cid in enumerate(ids):
                 if int(cid) in spectro:
                     tc, f, db = spectrogram(t, data[i], fs, t0, t1, cols=min(400, max(50, int(width) // 3)))
-                    rip = [r for r in detect_ripples(t, data[i], fs) if t0 <= r["peak"] <= t1]
-                    out["spectro"].append({"channel_id": int(cid), "t": enc(tc, "f64"), "f": enc(f), "db": enc(db.ravel()), "ripples": rip})
+                    stats = self._ripple_baseline(pid, int(cid), (t0 + t1) / 2, fs)
+                    rt, rv = s.running()
+                    rt, rv = np.asarray(rt), np.asarray(rv, float)
+                    speed_at = (lambda x: rv[min(len(rv) - 1, np.searchsorted(rt, x))]) if len(rt) else None
+                    rip, rej = detect_ripples(t, data[i], fs, stats, speed_at, run_max)
+                    out["spectro"].append({"channel_id": int(cid), "t": enc(tc, "f64"), "f": enc(f), "db": enc(db.ravel()),
+                                           "ripples": [r for r in rip if t0 <= r["peak"] <= t1], "rejected": rej,
+                                           "baseline_s": round(stats["seconds"]) if stats else None})
             if br:
                 data = bandpass(data, fs, *br)
             keep = (t >= t0) & (t <= t1)

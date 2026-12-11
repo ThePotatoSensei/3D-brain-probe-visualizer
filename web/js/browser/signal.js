@@ -81,10 +81,12 @@ export function minmaxDecimate(t, y, buckets) {
   const to = new Float64Array(2 * buckets), yo = new Float32Array(2 * buckets);
   for (let b = 0; b < buckets; b++) {
     const a = Math.floor((b * n) / buckets), e = Math.floor(((b + 1) * n) / buckets);
-    let mn = Infinity, mx = -Infinity;
-    for (let i = a; i < e; i++) { const v = y[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
-    to[2 * b] = t[a]; to[2 * b + 1] = (t[a] + t[Math.max(a, e - 1)]) / 2;
-    yo[2 * b] = mn; yo[2 * b + 1] = mx;
+    let imn = a, imx = a;
+    for (let i = a; i < e; i++) { if (y[i] < y[imn]) imn = i; if (y[i] > y[imx]) imx = i; }
+    // keep the two extremes in the order they happened, at their real times
+    const [i1, i2] = imn <= imx ? [imn, imx] : [imx, imn];
+    to[2 * b] = t[i1]; to[2 * b + 1] = t[i2];
+    yo[2 * b] = y[i1]; yo[2 * b + 1] = y[i2];
   }
   return { t: to, y: yo };
 }
@@ -164,31 +166,54 @@ export function spectrogram(t, x, fs, { fmax = 300, cols = 300, t0 = t[0], t1 = 
   return { t: tc, f: Float32Array.from({ length: nf }, (_, k) => ((k + 1) * fs) / N), db, nf };
 }
 
-// Sharp-wave ripples: 150–250 Hz envelope above mean + 3 SD (of this stretch)
-// for at least 15 ms. Each event gets its peak time and frequency (from the
-// zero crossings of the filtered signal). -> [{start, stop, peak, freq}]
-export function detectRipples(t, x, fs, { lo = 150, hi = 250, sd = 3, minDur = 0.015 } = {}) {
-  if (x.length < fs * 0.2) return [];
-  const band = bandpass(x, fs, lo, hi);
-  const env = bandpass(x, fs, lo, hi, true);
-  let m = 0, s2 = 0;
-  for (const v of env) m += v;
-  m /= env.length;
-  for (const v of env) s2 += (v - m) ** 2;
-  const thr = m + sd * Math.sqrt(s2 / env.length), edge = m + Math.sqrt(s2 / env.length);
-  const out = [];
+// Ripple-band (150–250 Hz) amplitude envelope, used for detection and its baseline.
+export function rippleEnvelope(x, fs) { return bandpass(x, fs, 150, 250, true); }
+
+// Robust centre and spread of a sample of envelope values (median, MAD × 1.4826).
+export function robustStats(values) {
+  const v = Float64Array.from(values).sort();
+  if (!v.length) return null;
+  const med = v[v.length >> 1];
+  const dev = v.map((x) => Math.abs(x - med)).sort();
+  return { median: med, sd: Math.max(1e-12, dev[dev.length >> 1] * 1.4826), n: v.length };
+}
+
+// Sharp-wave ripples (a screen, not a published detector):
+//  - ripple-band envelope peaks above median + 5 SD of a baseline taken from
+//    longer stretches of the same channel (not only the few seconds on screen);
+//    edges where it falls below median + 2 SD; 20–300 ms long
+//  - the mouse is still (running speed below `runMax`)
+//  - narrowband: ripple-band amplitude clearly above the 300–500 Hz band
+//    (spikes add power at all high frequencies)
+//  - frequency from zero crossings in a wider 100–300 Hz band, so the filter does
+//    not decide the answer (about ±15 Hz for a 40 ms event)
+// -> {events: [{start, stop, peak, freq, sd}], rejected: {running, broadband}}
+export function detectRipples(t, x, fs, { stats, speedAt = null, runMax = Infinity, peakSd = 5, edgeSd = 2 } = {}) {
+  const out = { events: [], rejected: { running: 0, broadband: 0 } };
+  if (!stats || x.length < fs * 0.2) return out;
+  const env = rippleEnvelope(x, fs);
+  const fast = bandpass(x, fs, 300, Math.min(500, fs * 0.45), true);
+  const wide = bandpass(x, fs, 100, 300);
+  const thr = stats.median + peakSd * stats.sd, edge = stats.median + edgeSd * stats.sd;
   for (let i = 0; i < env.length; i++) {
     if (env[i] < thr) continue;
     let a = i, b = i;
     while (a > 0 && env[a - 1] > edge) a--;
     while (b < env.length - 1 && env[b + 1] > edge) b++;
-    if (t[b] - t[a] >= minDur) {
-      let pk = a, zc = 0;
-      for (let j = a; j <= b; j++) { if (env[j] > env[pk]) pk = j; if (j > a && (band[j - 1] < 0) !== (band[j] < 0)) zc++; }
-      const prev = out[out.length - 1];
-      if (prev && t[a] - prev.stop < 0.015) { prev.stop = t[b]; } else out.push({ start: t[a], stop: t[b], peak: t[pk], freq: Math.round(zc / 2 / Math.max(1e-6, t[b] - t[a])) });
-    }
     i = b;
+    const dur = t[b] - t[a];
+    if (dur < 0.02 || dur > 0.3) continue;
+    let pk = a, sumR = 0, sumF = 0, zc = 0;
+    for (let j = a; j <= b; j++) {
+      if (env[j] > env[pk]) pk = j;
+      sumR += env[j]; sumF += fast[j];
+      if (j > a && (wide[j - 1] < 0) !== (wide[j] < 0)) zc++;
+    }
+    if (sumR < 2 * sumF) { out.rejected.broadband++; continue; }
+    if (speedAt && speedAt(t[pk]) > runMax) { out.rejected.running++; continue; }
+    const prev = out.events[out.events.length - 1];
+    if (prev && t[a] - prev.stop < 0.015) { prev.stop = t[b]; continue; }
+    out.events.push({ start: t[a], stop: t[b], peak: t[pk], freq: Math.round(zc / 2 / dur), sd: +((env[pk] - stats.median) / stats.sd).toFixed(1) });
   }
   return out;
 }
