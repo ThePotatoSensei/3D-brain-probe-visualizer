@@ -26,6 +26,7 @@ export class BrowserSession {
       ids: ch.ids.map(Number), probe_ids: ch.probe_ids.map(Number),
       ap: ch.ap.map(nanOr), dv: ch.dv.map(nanOr), lr: ch.lr.map(nanOr),
       areas: ch.areas.map((a) => a || ""),
+      vertical: (ch.vertical || []).map((v) => (Number.isFinite(+v) ? +v : null)),
     };
     this.chIndex = new Map(this.ch.ids.map((id, i) => [id, i]));
     // position along the probe: 0 = tip (lowest vertical position)
@@ -118,7 +119,7 @@ export class BrowserSession {
       probes: this.probes.map((p) => ({ ...p, lfp_fs: 1250, lfp_channels: lfpCh[p.id] })),
       channels: {
         ids: ch.ids, probe_ids: ch.probe_ids, ap: ch.ap.map(nullIfNaN), dv: ch.dv.map(nullIfNaN), lr: ch.lr.map(nullIfNaN),
-        areas: ch.areas, depth_index: ch.depth_index,
+        areas: ch.areas, depth_index: ch.depth_index, vertical: ch.vertical,
       },
       units: {
         ids: this.units.ids, channel_ids: this.units.peak_channel_id, probe_ids: this.unitProbe, areas: this.unitArea,
@@ -147,7 +148,20 @@ export class BrowserSession {
   }
 
   // ---------------------------------------------------------------- traces
-  async traces({ t0, t1, lfp = [], areas = [], band = "none", width = 1200, good_only = true }) {
+  // units recorded on (or right next to) a channel: peak site within `radius` sites on the same probe
+  unitsNear(chId, radius = 2, goodOnly = true) {
+    const i = this.chIndex.get(chId);
+    if (i === undefined) return [];
+    const out = [];
+    for (let k = 0; k < this.nUnits; k++) {
+      const c = this.unitCh[k];
+      if (c < 0 || this.ch.probe_ids[c] !== this.ch.probe_ids[i] || (goodOnly && !this.good[k])) continue;
+      if (Math.abs(this.ch.depth_index[c] - this.ch.depth_index[i]) <= radius) out.push(k);
+    }
+    return out;
+  }
+
+  async traces({ t0, t1, lfp = [], areas = [], band = "none", width = 1200, good_only = true, spike_channels = "", spike_radius = 2 }) {
     t0 = Math.max(0, +t0); t1 = Math.min(+t1, this.duration);
     const out = { t0, t1, lfp: [], pop: [], missing: [] };
     const br = bandRange(band);
@@ -207,6 +221,17 @@ export class BrowserSession {
         for (let j = 0; j < nBins; j++) { const tt = a0 + (j + 0.5) * dt; if (tt >= t0 && tt <= t1) { tc.push(tt); yc.push(sm[j]); } }
         out.pop.push({ area, n_units: used, of_units: sel.length, t: Float64Array.from(tc), y: Float32Array.from(yc) });
       }
+    }
+
+    // spikes of the neurons on each requested channel
+    out.channel_spikes = [];
+    for (const c of String(spike_channels || "").split(",").filter(Boolean).map(Number)) {
+      const ks = this.unitsNear(c, +spike_radius, good_only === true || good_only === "true");
+      const r = await this.svc.spikes.times(ks, t0, t1);
+      out.channel_spikes.push({
+        channel_id: c, unit_ids: ks.map((k) => this.units.ids[k]), offsets: r.offsets, times: r.times,
+        loading: ks.length > 0 && Array.from(r.ready).some((x) => !x),
+      });
     }
 
     out.running = sliceSeries(this.running.t, this.running.v, t0 - 0.1, t1 + 0.1);

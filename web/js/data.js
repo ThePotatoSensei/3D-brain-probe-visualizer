@@ -52,9 +52,9 @@ export class DataLoader {
   }
 
   // ----------------------------------------------------------------- traces
-  ensureTraces({ time, window, lfp, areas, band, goodOnly, playing, duration, width }) {
+  ensureTraces({ time, window, lfp, spikeChannels = [], areas, band, goodOnly, playing, duration, width }) {
     if (!this.session) return;
-    const key = JSON.stringify({ lfp, areas, band, goodOnly });
+    const key = JSON.stringify({ lfp, spikeChannels, areas, band, goodOnly });
     const [w0, w1] = window;
     const span = w1 - w0;
     const b = this.traces;
@@ -71,13 +71,16 @@ export class DataLoader {
     this._tAbort = ctrl;
     this._tPending = { key, t0, t1 };
     const { dataset, id } = this.session;
-    api.traces(dataset, id, { t0, t1, lfp, areas, band, good_only: goodOnly, width: Math.round(width * 3) }, ctrl.signal)
+    api.traces(dataset, id, { t0, t1, lfp, areas, band, good_only: goodOnly, width: Math.round(width * 3), spike_channels: spikeChannels }, ctrl.signal)
       .then((r) => {
         if (ctrl.signal.aborted) return;
         this._tPending = null;
         const buf = {
           key, t0: r.t0, t1: r.t1,
           lfp: new Map(r.lfp.map((x) => [x.channel_id, { t: dec(x.t), y: dec(x.y), source: x.source_channel_id ?? x.channel_id }])),
+          chSpikes: new Map((r.channel_spikes || []).map((x) => [x.channel_id, {
+            unitIds: x.unit_ids, offsets: Array.isArray(x.offsets) ? x.offsets : Array.from(dec(x.offsets)), times: dec(x.times), loading: !!x.loading,
+          }])),
           pop: new Map(r.pop.map((x) => [x.area, { t: dec(x.t), y: dec(x.y), n: x.n_units, of: x.of_units, loading: !!x.loading }])),
           spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete),
           running: { t: dec(r.running.t), y: dec(r.running.y) },

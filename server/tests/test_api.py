@@ -66,6 +66,16 @@ def test_download_open_and_query(client):
     assert dec(tr["pop"][0]["y"]).mean() > 0
     assert len(dec(tr["running"]["t"])) > 100
 
+    # spikes of the neurons on a channel, for the per-channel trace rows
+    busy = max(set(meta["units"]["channel_ids"]), key=meta["units"]["channel_ids"].count)
+    tr = client.get("/api/datasets/demo/sessions/1001/traces",
+                    params={"t0": 100, "t1": 110, "spike_channels": busy, "good_only": False}).json()
+    cs = tr["channel_spikes"][0]
+    assert cs["channel_id"] == busy and len(cs["unit_ids"]) >= 1
+    times = dec(cs["times"])
+    assert len(cs["offsets"]) == len(cs["unit_ids"]) + 1 and cs["offsets"][-1] == len(times)
+    assert ((times >= 100) & (times < 110)).all()
+
     # activity matrices for the 3D glow
     a = client.get("/api/datasets/demo/sessions/1001/activity", params={"t0": 100, "t1": 104, "bin": 0.02}).json()
     m = dec(a["channel_values"])

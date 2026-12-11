@@ -177,6 +177,10 @@ class SpikeStore {
     if (!this.total) return new Float32Array(units.length * nBins).fill(NaN);
     return store.call("bin", { units, t0, dt, nBins });
   }
+  async times(units, t0, t1) {
+    if (!this.total) return { offsets: new Uint32Array(units.length + 1), times: new Float32Array(0), ready: new Uint8Array(units.length).fill(1) };
+    return store.call("times", { units, t0, t1 });
+  }
   async overview(units, duration, nBins) { return store.call("overview", { units, duration, nBins }); }
 }
 

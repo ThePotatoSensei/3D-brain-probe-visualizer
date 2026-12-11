@@ -13,7 +13,7 @@ import { $, debounce, downloadJSON, fmtBytes, fmtNum, fmtTime, h, toast } from "
 // ------------------------------------------------------------------ views
 const tooltip = $("#tooltip");
 const brain = new Brain3D($("#view3d"), {
-  onPick: (hit) => pickChannel(hit.kind === "unit" ? hit.channelId : hit.id),
+  onPick: (hit, e) => showPickMenu(hit, e),
   onHover: (hit, e) => showTooltip(hit, e),
 });
 const traces = new TracePanel($("#trace-rows"), {
@@ -34,6 +34,8 @@ const sidebar = new Sidebar({
   closeSession: () => closeSession(),
   seek: (t) => seek(t, { pause: true }),
   addBookmark: (label) => addBookmark(label),
+  isOutside: (i) => brain.isOutside(i),
+  toggleHidden: (kind, ids, hide) => toggleHidden(kind, ids, hide),
 });
 const settingsPanel = new SettingsPanel({
   getAreas: () => brain.areaMeshes(),
@@ -76,7 +78,64 @@ function pickChannel(id) {
   toast(`${patch[keys[0]].custom.includes(id) ? "Added" : "Removed"} channel #${meta.channels.depth_index[i]} (${meta.channels.areas[i] || "no area"})`);
 }
 
+// ------------------------------------------------------------------ show / hide in 3D
+const EMPTY_HIDDEN = { probes: [], channels: [], units: [] };
+
+function toggleHidden(kind, ids, hide) {
+  const cur = store.get("hidden3d");
+  const set = new Set(cur[kind]);
+  for (const id of [].concat(ids)) (hide ?? !set.has(id)) ? set.add(id) : set.delete(id);
+  store.set({ hidden3d: { ...cur, [kind]: [...set] } });
+}
+
+function inTraces(id) {
+  const s = store.get("session");
+  return !!s && selectedChannels(store.get("selTraces"), s.meta).includes(id) && store.get("selTraces").mode === "custom";
+}
+
+// tap / click on a dot: what it is, plus quick actions
+function showPickMenu(hit, e) {
+  const meta = store.get("session")?.meta;
+  const menu = $("#pick-menu");
+  tooltip.hidden = true;
+  if (!hit || !meta) { menu.hidden = true; return; }
+  const ch = meta.channels;
+  const chId = hit.kind === "unit" ? hit.channelId : hit.id;
+  const i = ch.ids.indexOf(chId);
+  const probe = meta.probes.find((p) => p.id === ch.probe_ids[i]);
+  const nUnits = meta.units.channel_ids.filter((c) => c === chId).length;
+  const close = () => { menu.hidden = true; };
+  const btn = (label, fn, cls = "btn small") => h("button", { class: cls, onclick: () => { fn(); close(); } }, label);
+  const traceBtn = btn(inTraces(chId) ? "Remove its traces" : "Show its traces", () => pickChannel(chId), "btn small primary");
+  const parts = [h("button", { class: "btn icon ghost close", title: "Close", onclick: close }, "✕")];
+  if (hit.kind === "unit") {
+    const u = meta.units, k = hit.index;
+    parts.push(
+      h("b", {}, `Neuron ${u.ids[k]}`),
+      h("div", { class: "muted" }, `${u.areas[k] || "no area"} · ${probe?.name} #${ch.depth_index[i]} · ${fmtNum(u.mean_rate[k])} spikes/s on average${u.good[k] ? "" : " · low quality"}`),
+      h("div", { class: "row wrap" }, traceBtn,
+        btn("Hide this neuron", () => toggleHidden("units", u.ids[k], true)),
+        btn("Hide its channel", () => toggleHidden("channels", chId, true))));
+  } else {
+    const v = brain.valueAt("channel", i);
+    parts.push(
+      h("b", {}, `${probe?.name ?? "probe"} · channel #${ch.depth_index[i]}`),
+      h("div", { class: "muted" }, `${ch.areas[i] || "no area"}${brain.isOutside(i) ? " · above the brain" : ""} · ${nUnits} neuron${nUnits === 1 ? "" : "s"}${v != null && Number.isFinite(v) ? ` · now ${fmtNum(v)} ${loader.activity?.label ?? ""}` : ""}`),
+      h("div", { class: "row wrap" }, traceBtn,
+        btn("Hide in 3D", () => toggleHidden("channels", chId, true)),
+        btn("Only this probe", () => store.set({ hidden3d: { ...store.get("hidden3d"), probes: meta.probes.map((p) => p.id).filter((id) => id !== probe?.id) } }))));
+  }
+  menu.replaceChildren(...parts);
+  menu.hidden = false;
+  const r = $("#view3d").getBoundingClientRect();
+  const w = Math.min(300, r.width - 16);
+  menu.style.width = `${w}px`;
+  menu.style.left = `${Math.max(8, Math.min(r.width - w - 8, e.clientX - r.left + 10))}px`;
+  menu.style.top = `${Math.max(8, Math.min(r.height - 150, e.clientY - r.top + 10))}px`;
+}
+
 function showTooltip(hit, e) {
+  if (!$("#pick-menu").hidden) { tooltip.hidden = true; return; }
   const meta = store.get("session")?.meta;
   if (!hit || !meta) { tooltip.hidden = true; return; }
   const a = loader.activity;
@@ -89,7 +148,7 @@ function showTooltip(hit, e) {
       `<b>${probe?.name ?? "probe"} · channel #${ch.depth_index[i]}</b>`,
       `${ch.areas[i] || "no area"} · id ${ch.ids[i]}`,
       v != null && Number.isFinite(v) ? `${fmtNum(v)} ${a?.label ?? ""}` : "",
-      `<span class="muted">click to add/remove</span>`,
+      `<span class="muted">click for options</span>`,
     ];
   } else {
     const u = meta.units, k = hit.index;
@@ -109,9 +168,13 @@ function showTooltip(hit, e) {
 }
 
 // ------------------------------------------------------------------ trace rows
-function lfpChannelsForTraces() {
+// Channel rows in the trace panel: [{id, lfpId}], one row per selected channel.
+// lfpId is the channel whose LFP is drawn (the nearest recorded one when this
+// channel has no LFP of its own).
+function traceChannels() {
   const s = store.get("session");
-  if (!s || !store.get("settings").rows.lfp) return [];
+  const rows = store.get("settings").rows;
+  if (!s || !(rows.lfp || rows.channelSpikes)) return [];
   const meta = s.meta, ch = meta.channels;
   const index = new Map(ch.ids.map((id, i) => [id, i]));
   // Allen LFP files keep only some sites: swap a channel without LFP for the
@@ -130,8 +193,11 @@ function lfpChannelsForTraces() {
     }
     return best;
   };
-  let ids = [...new Set(selectedChannels(store.get("selTraces"), meta).filter((id) => index.has(id)).map(nearestWithLfp))]
-    .filter((id) => id != null);
+  // the default "all channels" selection is sampled down to a few LFP rows, so
+  // skip sites above the brain there; picked channels are always shown
+  const sel = store.get("selTraces");
+  let ids = [...new Set(selectedChannels(sel, meta).filter((id) => index.has(id)))]
+    .filter((id) => sel.mode === "custom" || sel.mode === "channel" || !brain.isOutside(index.get(id)));
   const probeOrder = new Map(meta.probes.map((p, i) => [p.id, i]));
   ids.sort((a, b) => {
     const ia = index.get(a), ib = index.get(b);
@@ -142,7 +208,7 @@ function lfpChannelsForTraces() {
     const step = ids.length / max;
     ids = Array.from({ length: max }, (_, k) => ids[Math.floor(k * step + step / 2)]);
   }
-  return ids;
+  return ids.map((id) => ({ id, lfpId: nearestWithLfp(id) }));
 }
 
 function popAreasForTraces() {
@@ -171,15 +237,22 @@ function updateTraceRows() {
   const missing = new Map((loader.traces?.missing || []).flatMap((m) => m.channels.map((c) => [c, m])));
   const specs = [];
   let color = 0;
-  for (const id of lfpChannelsForTraces()) {
+  for (const { id, lfpId } of traceChannels()) {
     const i = index.get(id);
     const probe = meta.probes.find((p) => p.id === ch.probe_ids[i]);
-    const src = loader.traces?.lfp.get(id)?.source;
-    const via = src != null && src !== id && index.has(src) ? ` (LFP recorded at #${ch.depth_index[index.get(src)]})` : "";
+    const src = lfpId == null ? null : (loader.traces?.lfp.get(lfpId)?.source ?? lfpId);
+    const via = st.rows.lfp && src != null && src !== id && index.has(src) ? ` (LFP from #${ch.depth_index[index.get(src)]})` : "";
+    const sp = st.rows.channelSpikes ? loader.traces?.chSpikes?.get(id) : null;
+    const nU = sp ? sp.unitIds.length : null;
+    const what = [st.rows.lfp ? "LFP" : null, nU != null ? `${nU} neuron${nU === 1 ? "" : "s"}` : null].filter(Boolean).join(" + ");
+    let note = st.rows.lfp && lfpId != null && missing.has(lfpId) ? lfpNote(missing.get(lfpId), probe?.name) : undefined;
+    if (!note && sp?.loading) note = `Spike times still downloading (${Math.round((loader.traces?.spikes?.fraction || 0) * 100)}%)`;
+    if (!note && st.rows.lfp && lfpId == null) note = "No LFP recorded on this probe";
     specs.push({
-      key: `lfp-${id}`, kind: "lfp", channelId: id, unit: "mV", color: PALETTE[color++ % 2],
-      label: `${ch.areas[i] || "–"} LFP · ${probe?.name} #${ch.depth_index[i]}${via}`,
-      note: missing.has(id) ? lfpNote(missing.get(id), probe?.name) : undefined,
+      key: `ch-${id}`, kind: "lfp", channelId: id, lfpId: st.rows.lfp ? lfpId : null, unit: st.rows.lfp ? "mV" : undefined,
+      color: PALETTE[color++ % 2], spikes: !!st.rows.channelSpikes, nUnits: nU || 0,
+      label: `${ch.areas[i] || "–"} · ${probe?.name} #${ch.depth_index[i]}${brain.isOutside(i) ? " (above the brain)" : ""} · ${what || "–"}${via}`,
+      note,
     });
   }
   for (const area of popAreasForTraces()) {
@@ -200,13 +273,22 @@ function updateTraceRows() {
   traces.setWindow(w0, w1, store.get("time"));
 }
 
+function traceRequest() {
+  const rows = store.get("settings").rows;
+  const chans = traceChannels();
+  return {
+    lfp: rows.lfp ? [...new Set(chans.map((c) => c.lfpId).filter((x) => x != null))] : [],
+    spikeChannels: rows.channelSpikes ? chans.map((c) => c.id) : [],
+  };
+}
+
 function requestData() {
   const s = store.get("session");
   if (!s) return;
   const st = store.get("settings");
   const playing = store.get("playing");
   loader.ensureTraces({
-    time: store.get("time"), window: traceWindow(), lfp: lfpChannelsForTraces(), areas: popAreasForTraces(),
+    time: store.get("time"), window: traceWindow(), ...traceRequest(), areas: popAreasForTraces(),
     band: st.traceBand, goodOnly: st.goodOnly, playing, duration: s.meta.duration, width: $("#trace-rows").clientWidth || 800,
   });
   loader.ensureActivity({
@@ -383,6 +465,8 @@ async function openSession(dataset, id, { keepView = false } = {}) {
     patch.sel3d = { ...DEFAULT_SELECTION };
     patch.selTraces = defaultTraceSelection(meta);
     patch.bookmarks = storage.get(`bookmarks:${dataset}/${id}`, []);
+    patch.hidden3d = { ...EMPTY_HIDDEN, ...storage.get(`hidden:${dataset}/${id}`, {}) };
+    $("#pick-menu").hidden = true;
     brain.setSession(meta);
   }
   store.set(patch);
@@ -428,7 +512,8 @@ function defaultTraceSelection(meta) {
 
 function closeSession() {
   loader.reset(null);
-  store.set({ session: null, playing: false, bookmarks: [] });
+  store.set({ session: null, playing: false, bookmarks: [], hidden3d: EMPTY_HIDDEN });
+  $("#pick-menu").hidden = true;
   brain.setSession(null);
   brain.setMeshes([], dec);
   timeline.setOverview(null);
@@ -546,6 +631,12 @@ store.on(["sel3d", "session"], () => {
 });
 
 store.on(["selTraces"], () => { updateTraceRows(); requestData(); });
+
+store.on(["hidden3d"], () => {
+  brain.setHidden(store.get("hidden3d"));
+  const s = store.get("session");
+  if (s) storage.set(`hidden:${s.dataset}/${s.id}`, store.get("hidden3d"));
+});
 
 store.on(["bookmarks"], () => {
   const s = store.get("session");

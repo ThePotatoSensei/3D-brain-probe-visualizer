@@ -90,6 +90,30 @@ const ops = {
     return out;
   },
 
+  // spike times of each unit between t0 and t1: {offsets, times, ready}
+  times({ units, t0, t1 }) {
+    const parts = [], ready = new Uint8Array(units.length);
+    const offsets = new Uint32Array(units.length + 1);
+    let total = 0;
+    for (let r = 0; r < units.length; r++) {
+      const u = units[r];
+      const a = u === 0 ? 0 : state.index[u - 1], b = state.index[u];
+      let part = new Float32Array(0);
+      if (b > a && rangeDone(a, b)) {
+        ready[r] = 1;
+        const i0 = lowerBoundStored(a, b, t0), i1 = lowerBoundStored(i0, b, t1);
+        part = new Float32Array(i1 - i0);
+        if (i1 > i0) part.set(read(i0, i1 - i0, new Float32Array(i1 - i0)));
+      } else if (b <= a) ready[r] = 1;
+      parts.push(part);
+      total += part.length;
+      offsets[r + 1] = total;
+    }
+    const times = new Float32Array(total);
+    parts.forEach((x, r) => times.set(x, offsets[r]));
+    return { offsets, times, ready };
+  },
+
   // population rate over the whole session (good units only), when everything is downloaded
   overview({ units, duration, nBins }) {
     const counts = new Float32Array(nBins);

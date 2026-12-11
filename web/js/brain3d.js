@@ -134,6 +134,62 @@ function textSprite(text, color) {
   return s;
 }
 
+// Is a point inside the brain surface? Vertical rays up and down, counting how
+// often they cross the surface (odd = inside). Triangles are bucketed on a
+// left-right × front-back grid so each test only looks at a few of them.
+function insideTester(pos, faces) {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    x0 = Math.min(x0, pos[i]); x1 = Math.max(x1, pos[i]);
+    z0 = Math.min(z0, pos[i + 2]); z1 = Math.max(z1, pos[i + 2]);
+  }
+  const G = 128, sx = (x1 - x0) / G || 1, sz = (z1 - z0) / G || 1;
+  const cells = Array.from({ length: G * G }, () => []);
+  const cl = (v) => Math.max(0, Math.min(G - 1, v));
+  for (let t = 0; t < faces.length; t += 3) {
+    const a = faces[t] * 3, b = faces[t + 1] * 3, c = faces[t + 2] * 3;
+    const ix0 = cl(Math.floor((Math.min(pos[a], pos[b], pos[c]) - x0) / sx)), ix1 = cl(Math.floor((Math.max(pos[a], pos[b], pos[c]) - x0) / sx));
+    const iz0 = cl(Math.floor((Math.min(pos[a + 2], pos[b + 2], pos[c + 2]) - z0) / sz)), iz1 = cl(Math.floor((Math.max(pos[a + 2], pos[b + 2], pos[c + 2]) - z0) / sz));
+    for (let ix = ix0; ix <= ix1; ix++) for (let iz = iz0; iz <= iz1; iz++) cells[ix * G + iz].push(t);
+  }
+  return (x, y, z) => {
+    if (x < x0 || x > x1 || z < z0 || z > z1) return false;
+    const list = cells[cl(Math.floor((x - x0) / sx)) * G + cl(Math.floor((z - z0) / sz))];
+    let up = 0, down = 0;
+    for (const t of list) {
+      const a = faces[t] * 3, b = faces[t + 1] * 3, c = faces[t + 2] * 3;
+      const ax = pos[a], az = pos[a + 2], bx = pos[b], bz = pos[b + 2], cx = pos[c], cz = pos[c + 2];
+      const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+      if (Math.abs(d) < 1e-12) continue;
+      const l1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
+      const l2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
+      const l3 = 1 - l1 - l2;
+      if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+      if (l1 * pos[a + 1] + l2 * pos[b + 1] + l3 * pos[c + 1] > y) up++; else down++;
+    }
+    return (up & 1) === 1 || (down & 1) === 1; // a small hole in the surface: count as inside
+  };
+}
+
+// straight line through a probe's channels: position = a + b·v (least squares per axis)
+function fitLine(vs, pts) {
+  const n = vs.length;
+  let mv = 0; for (const v of vs) mv += v; mv /= n;
+  const m = [0, 0, 0];
+  for (const p of pts) { m[0] += p[0]; m[1] += p[1]; m[2] += p[2]; }
+  m[0] /= n; m[1] /= n; m[2] /= n;
+  let svv = 0; const sv = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    const dv = vs[i] - mv;
+    svv += dv * dv;
+    for (let k = 0; k < 3; k++) sv[k] += dv * (pts[i][k] - m[k]);
+  }
+  const b = sv.map((x) => (svv > 0 ? x / svv : 0));
+  return (v) => [m[0] + b[0] * (v - mv), m[1] + b[1] * (v - mv), m[2] + b[2] * (v - mv)];
+}
+
+const OUTSIDE_LABELS = new Set(["", "root", "none", "nan", "null", "out of brain", "outside"]);
+
 // ------------------------------------------------------------------ view
 export class Brain3D {
   constructor(container, { onPick, onHover } = {}) {
@@ -163,6 +219,8 @@ export class Brain3D {
     this.activity = null;
     this.settings = null;
     this.selected = null; // Set of channel ids selected for the 3D view
+    this.hidden = { probes: new Set(), channels: new Set(), units: new Set() };
+    this.isInside = null;
     this._raycaster = new THREE.Raycaster();
     this._pointer = new THREE.Vector2();
     this._tween = null;
@@ -208,9 +266,10 @@ export class Brain3D {
       mesh.userData = { acronym: m.acronym, name: m.name, defaultColor: `#${new THREE.Color(color).getHexString()}` };
       mesh.renderOrder = isRoot ? 2 : 1;
       this.meshGroup.add(mesh);
-      if (isRoot) { g.computeBoundingBox(); box.copy(g.boundingBox); }
+      if (isRoot) { g.computeBoundingBox(); box.copy(g.boundingBox); this.isInside = insideTester(pos, f); }
     }
     if (!box.isEmpty()) this.brainBox.copy(box);
+    if (this.meta) this._build();
     this.applySettings(this.settings);
   }
 
@@ -223,6 +282,16 @@ export class Brain3D {
   setSession(meta) {
     this.meta = meta;
     this.activity = null;
+    this._build();
+    if (meta) this.setView("iso", false);
+    this.applySettings(this.settings);
+  }
+
+  // positions, dots and shafts for the current session (rebuilt when the probe
+  // shape setting changes or the brain surface arrives)
+  _build() {
+    const meta = this.meta;
+    this._built = this.settings ? `${this.settings.probeShape}` : "";
     for (const p of [this.chBase, this.chGlow, this.uBase, this.uGlow]) {
       if (p) { this.scene.remove(p); p.geometry.dispose(); p.material.dispose(); }
     }
@@ -234,12 +303,41 @@ export class Brain3D {
     this.chIndex = new Map(ch.ids.map((id, i) => [id, i]));
     this.chPos = new Float32Array(n * 3);
     this.chValid = new Uint8Array(n);
+    this.chOutside = new Uint8Array(n);
     const v = new THREE.Vector3();
+    const ok = (x) => x != null && Number.isFinite(x) && x >= 0;
+    // position along the shank in µm (0 = tip)
+    const along = (i) => (Number.isFinite(ch.vertical?.[i]) ? ch.vertical[i] : ch.depth_index[i] * 10);
+    const straight = (this.settings?.probeShape || "straight") === "straight";
+    this.probeLines = new Map();
+    for (const p of meta.probes) {
+      const idx = [];
+      for (let i = 0; i < n; i++) if (ch.probe_ids[i] === p.id) idx.push(i);
+      const reg = idx.filter((i) => ok(ch.ap[i]) && ok(ch.dv[i]) && ok(ch.lr[i]));
+      if (!reg.length) continue;
+      const scene = (i) => { toScene(ch.ap[i], ch.dv[i], ch.lr[i], v); return [v.x, v.y, v.z]; };
+      // real shanks are straight: fit one line through the registered positions
+      // (histology registration is noisy, which made the tracks look bent)
+      const line = reg.length >= 2 ? fitLine(reg.map(along), reg.map(scene)) : null;
+      this.probeLines.set(p.id, { line, vmin: Math.min(...idx.map(along)), vmax: Math.max(...idx.map(along)) });
+      for (const i of idx) {
+        let q = null;
+        if (straight && line) q = line(along(i));
+        else if (ok(ch.ap[i]) && ok(ch.dv[i]) && ok(ch.lr[i])) q = scene(i);
+        else if (line) q = line(along(i));
+        if (!q) continue;
+        this.chPos.set(q, i * 3);
+        this.chValid[i] = 1;
+      }
+    }
+    // channels above the brain surface (Allen probes stick out of the brain):
+    // no area label of their own and outside the brain mesh
     for (let i = 0; i < n; i++) {
-      if (ch.ap[i] == null || ch.dv[i] == null || ch.lr[i] == null) continue;
-      toScene(ch.ap[i], ch.dv[i], ch.lr[i], v);
-      this.chPos.set([v.x, v.y, v.z], i * 3);
-      this.chValid[i] = 1;
+      if (!this.chValid[i]) continue;
+      const label = String(ch.areas[i] || "").toLowerCase();
+      if (!OUTSIDE_LABELS.has(label)) continue;
+      const inside = this.isInside ? this.isInside(this.chPos[i * 3], this.chPos[i * 3 + 1], this.chPos[i * 3 + 2]) : label !== "";
+      if (!inside) this.chOutside[i] = 1;
     }
     this.probeColor = new Map(meta.probes.map((p, i) => [p.id, PROBE_COLORS[i % PROBE_COLORS.length]]));
     // dense probes (384 sites, ~20 µm apart) get smaller dots so they stay readable
@@ -284,42 +382,61 @@ export class Brain3D {
       p.material.uniforms.uScale.value = this._scale;
     }
 
-    // probe shafts + labels
+    // probe shafts + labels: solid inside the brain, faint where the shank sticks out
     this.probeAxes = new Map();
+    this.probeObjects = new Map();
     for (const p of meta.probes) {
       const idx = [];
       for (let i = 0; i < n; i++) if (ch.probe_ids[i] === p.id && this.chValid[i]) idx.push(i);
       if (idx.length < 2) continue;
-      // follow the real track: channels from tip to top, averaged in small groups
-      // (positions come from histology, so tracks are slightly bent)
       idx.sort((a, b) => (ch.depth_index[a] - ch.depth_index[b]) || (this.chPos[a * 3 + 1] - this.chPos[b * 3 + 1]));
-      const group = Math.max(3, Math.round(idx.length / 20));
-      const pts = [];
-      for (let g = 0; g < idx.length; g += group) {
-        const c = new THREE.Vector3();
-        const part = idx.slice(g, g + group);
-        for (const i of part) c.add(new THREE.Vector3().fromArray(this.chPos, i * 3));
-        pts.push(c.multiplyScalar(1 / part.length));
-      }
-      if (pts.length < 2) pts.push(new THREE.Vector3().fromArray(this.chPos, idx[idx.length - 1] * 3));
-      const last = pts[pts.length - 1], first = pts[0];
-      const dir = last.clone().sub(pts[Math.max(0, pts.length - 4)]).normalize(); // direction near the top
-      const tipDir = pts[Math.min(pts.length - 1, 3)].clone().sub(first).normalize();
-      const top = last.clone().addScaledVector(dir, 0.6);
-      const tip = first.clone().addScaledVector(tipDir, -0.06);
-      const track = pts.length > 2 ? new THREE.CatmullRomCurve3(pts).getPoints(Math.min(200, pts.length * 6)) : pts;
+      const at = (i) => new THREE.Vector3().fromArray(this.chPos, i * 3);
+      const first = at(idx[0]), last = at(idx[idx.length - 1]);
+      const dir = last.clone().sub(first).normalize();
+      const tip = first.clone().addScaledVector(dir, -0.06);
       const color = this.probeColor.get(p.id);
-      const line = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([tip, ...track, top]),
-        new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.7 }),
-      );
+      const objs = [];
+      const seg = (pts, opacity) => {
+        const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.LineBasicMaterial({ color, transparent: true, opacity }));
+        objs.push(l);
+      };
+      const inside = idx.filter((i) => !this.chOutside[i]);
+      const entry = inside.length ? at(inside[inside.length - 1]) : first;
+      const top = (inside.length < idx.length ? last : entry).clone().addScaledVector(dir, 0.6);
+      if (straight) {
+        seg([tip, entry], 0.8);
+        seg([entry, top], 0.22);
+      } else {
+        seg([tip, ...inside.map(at)], 0.8);
+        seg([entry, ...idx.filter((i) => this.chOutside[i]).map(at), top], 0.22);
+      }
       const label = textSprite(p.name, color);
       label.position.copy(top).addScaledVector(dir, 0.18);
-      this.probeGroup.add(line, label);
+      objs.push(label);
+      this.probeGroup.add(...objs);
+      this.probeObjects.set(p.id, objs);
       this.probeAxes.set(p.id, { tip, top, dir });
     }
-    this.setView("iso", false);
-    this.applySettings(this.settings);
+  }
+
+  isOutside(i) { return !!this.chOutside?.[i]; }
+
+  // {probes, channels, units}: ids not drawn in 3D
+  setHidden(h) {
+    this.hidden = {
+      probes: new Set(h?.probes || []), channels: new Set(h?.channels || []), units: new Set(h?.units || []),
+    };
+    for (const [pid, objs] of this.probeObjects || []) for (const o of objs) o.visible = !this.hidden.probes.has(pid);
+    this.dirty = true;
+  }
+
+  // drawn in 3D? (not hidden by the user, not above the brain unless asked)
+  channelShown(i) {
+    const ch = this.meta.channels;
+    if (!this.chValid[i]) return false;
+    if (this.chOutside[i] && !this.settings?.showOutside) return false;
+    return !this.hidden.probes.has(ch.probe_ids[i]) && !this.hidden.channels.has(ch.ids[i]);
   }
 
   setSelection(channelIds) {
@@ -356,6 +473,7 @@ export class Brain3D {
     }
     this._updateClip();
     this.probeGroup.visible = s.showProbes;
+    if (this.meta && this._built !== `${s.probeShape}`) { this._build(); this.setHidden(this.hidden); }
     if (this.chBase) {
       const showCh = s.show !== "units", showU = s.show !== "channels";
       this.chBase.visible = this.chGlow.visible = showCh;
@@ -462,7 +580,7 @@ export class Brain3D {
     const cb = this.chBase.geometry.attributes, cg = this.chGlow.geometry.attributes;
     const col = a ? this._column(a.channel, n) : null;
     for (let i = 0; i < n; i++) {
-      const valid = this.chValid[i];
+      const valid = this.channelShown(i);
       const isSel = !sel || sel.has(meta.channels.ids[i]);
       const dim = s.dimUnselected && !isSel;
       const base = dim ? 0.3 : 0.75;
@@ -497,7 +615,8 @@ export class Brain3D {
     const uref = a ? Math.max(1e-9, a.unitRef) : 1;
     const usize = 0.06 * s.unitSize;
     for (let k = 0; k < nu; k++) {
-      const hidden = !this.uValid[k] || (s.goodOnly && !u.good[k]);
+      const ci = this.chIndex.get(u.channel_ids[k]);
+      const hidden = !this.uValid[k] || (s.goodOnly && !u.good[k]) || ci === undefined || !this.channelShown(ci) || this.hidden.units.has(u.ids[k]);
       const isSel = !sel || sel.has(u.channel_ids[k]);
       const dim = s.dimUnselected && !isSel;
       ub.color.array.set(dim ? [0.25, 0.27, 0.3] : [0.62, 0.66, 0.72], k * 3);
@@ -552,7 +671,7 @@ export class Brain3D {
     if (this.chBase.visible) targets.push(this.chBase);
     if (this.uBase.visible) targets.push(this.uBase);
     const hits = this._raycaster.intersectObjects(targets, false)
-      .filter((h) => (h.object === this.chBase ? this.chValid[h.index] : this.uBase.geometry.attributes.alpha.array[h.index] > 0));
+      .filter((h) => h.object.geometry.attributes.alpha.array[h.index] > 0);
     if (!hits.length) return null;
     // nearest to the ray, not to the camera: dots are small and packed along the shaft
     hits.sort((a, b) => a.distanceToRay - b.distanceToRay);

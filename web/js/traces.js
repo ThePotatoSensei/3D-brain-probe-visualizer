@@ -6,6 +6,8 @@ import { bisect, fmtNum, h, niceNumber } from "./util.js";
 
 const PALETTE = ["#4e9be6", "#ff9a3c", "#59c15a", "#ef5b5b", "#b28ae0", "#c4876e", "#f08ccd", "#c7cc4a", "#3fd1e0", "#a0a0a0"];
 const AXIS = "#8693a6", GRID = "#1e2838";
+const UNIT_COLORS = ["#ffd166", "#06d6a0", "#ef476f", "#4cc9f0", "#f78c6b", "#c77dff", "#90be6d", "#f9c74f"];
+const LANE = 6, MAX_LANES = 12; // px per neuron in the spike raster under a channel row
 
 export class TracePanel {
   constructor(container, { onSeek, onZoom } = {}) {
@@ -28,7 +30,7 @@ export class TracePanel {
   // specs: [{key, kind, label, color, unit, note}]
   setRows(specs, settings) {
     this.settings = settings;
-    const sig = JSON.stringify(specs.map((s) => [s.key, s.label, s.color])) + settings.traceHeight;
+    const sig = JSON.stringify(specs.map((s) => [s.key, s.label, s.color, s.nUnits])) + settings.traceHeight;
     if (sig === this._sig) {
       this.updateNotes(Object.fromEntries(specs.map((s) => [s.key, s.note || ""])));
       this._refreshData();
@@ -48,7 +50,7 @@ export class TracePanel {
         h("div", { class: "label", style: { color: spec.color } }, spec.label),
         spec.note ? h("div", { class: "note" }, spec.note) : null);
       this.container.append(el);
-      const row = { spec, el, yRange: null };
+      const row = { spec, el, yRange: null, last };
       row.plot = this._makePlot(row, last);
       el.append(row.plot.root);
       this.rows.push(row);
@@ -56,9 +58,14 @@ export class TracePanel {
     this._refreshData();
   }
 
+  _lanes(spec) { return spec.spikes ? Math.min(MAX_LANES, Math.max(1, spec.nUnits || 0)) : 0; }
+
+  _rasterPx(spec) { return spec.spikes ? this._lanes(spec) * LANE + 6 : 0; }
+
   _height(spec, last) {
-    const base = spec.kind === "stimulus" ? 34 : spec.kind === "events" ? 40 : this.settings.traceHeight;
-    return base + (last ? 24 : 0) + 18;
+    const base = spec.kind === "stimulus" ? 34 : spec.kind === "events" ? 40
+      : spec.kind === "lfp" && !spec.lfpId && spec.lfpId !== 0 ? 10 : this.settings.traceHeight;
+    return base + this._rasterPx(spec) + (last ? 24 : 0) + 18;
   }
 
   _makePlot(row, last) {
@@ -130,7 +137,7 @@ export class TracePanel {
     const b = this.buffer;
     if (!b) return null;
     switch (spec.kind) {
-      case "lfp": return b.lfp.get(spec.channelId) || null;
+      case "lfp": return spec.lfpId != null ? b.lfp.get(spec.lfpId) || null : null;
       case "pop": return b.pop.get(spec.area) || null;
       case "running": return b.running;
       case "pupil": return b.pupil || null;
@@ -178,7 +185,11 @@ export class TracePanel {
     if (spec.kind === "stimulus") return [-0.08, 1.25];
     if (spec.kind === "events") return [0, 1];
     if (this.settings.scaleMode === "locked" && row.locked) return row.locked;
-    if (!data || data.t.length < 2) return [0, 1];
+    // leave room at the bottom of a channel row for its spike raster
+    const rf = spec.kind === "lfp" && spec.spikes ? Math.min(0.8, this._rasterPx(spec) / Math.max(1, this._height(spec, row.last) - 18 - (row.last ? 24 : 0))) : 0;
+    row.rasterFrac = rf;
+    const room = ([lo, hi]) => (rf ? [lo - ((hi - lo) * rf) / (1 - rf), hi] : [lo, hi]);
+    if (!data || data.t.length < 2) return room([0, 1]);
     const [t0, t1] = this.window;
     const a = Math.max(0, bisect(data.t, t0)), b = Math.min(data.t.length - 1, bisect(data.t, t1) + 1);
     let lo = Infinity, hi = -Infinity;
@@ -191,7 +202,7 @@ export class TracePanel {
     if (spec.kind === "running") hi = Math.max(hi, this.settings.runThreshold * 1.3);
     if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
     const pad = (hi - lo) * 0.06;
-    const r = [lo - pad, hi + pad];
+    const r = room([lo - pad, hi + pad]);
     row.locked = r;
     return r;
   }
@@ -266,13 +277,40 @@ export class TracePanel {
       ctx.fillText("changes · licks · rewards", left + width + 6 * px, top + height * 0.55);
     }
 
+    // spike raster: one lane per neuron near this channel
+    if (spec.kind === "lfp" && spec.spikes && this.buffer?.chSpikes) {
+      const sp = this.buffer.chSpikes.get(spec.channelId);
+      const lanes = this._lanes(spec);
+      const y0 = top + height - (this._rasterPx(spec) - 3) * px;
+      ctx.fillStyle = "#ffffff0d";
+      ctx.fillRect(left, y0 - 2 * px, width, lanes * LANE * px + 2 * px);
+      if (sp) {
+        sp.unitIds.forEach((_, k) => {
+          const lane = k % lanes;
+          ctx.fillStyle = UNIT_COLORS[k % UNIT_COLORS.length];
+          const yl = y0 + lane * LANE * px;
+          for (let i = sp.offsets[k]; i < sp.offsets[k + 1]; i++) {
+            const x = u.valToPos(sp.times[i], "x", true);
+            if (x < left || x > left + width) continue;
+            ctx.fillRect(x - 0.6 * px, yl, 1.2 * px, (LANE - 1.5) * px);
+          }
+        });
+        if (!sp.unitIds.length) {
+          ctx.fillStyle = AXIS;
+          ctx.font = `${10 * px}px system-ui`;
+          ctx.fillText("no neurons on this channel", left + 4 * px, y0 + (LANE - 1) * px);
+        }
+      }
+    }
+
     // scale bar on the right
     if (spec.unit && spec.kind !== "stimulus" && spec.kind !== "events") {
       const ys = u.scales.y;
       const span = ys.max - ys.min;
-      const bar = niceNumber(span * 0.3);
-      const yb = u.valToPos(ys.min + span * 0.15, "y", true);
-      const yt = u.valToPos(ys.min + span * 0.15 + bar, "y", true);
+      const base = ys.min + span * ((row.rasterFrac || 0) + 0.12);
+      const bar = niceNumber(span * (1 - (row.rasterFrac || 0)) * 0.3);
+      const yb = u.valToPos(base, "y", true);
+      const yt = u.valToPos(base + bar, "y", true);
       const x = left + width + 10 * px;
       ctx.strokeStyle = "#dde4ee";
       ctx.lineWidth = 3 * px;

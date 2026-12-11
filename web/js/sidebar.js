@@ -4,10 +4,12 @@
 import { api } from "./api.js";
 import { downloadState, fetchPiece } from "./downloads.js";
 import { DEFAULT_SELECTION, describeSelection, selectedChannels, store } from "./store.js";
-import { $, $$, fmtBytes, fmtTime, h, toast } from "./util.js";
+import { $, $$, fmtBytes, fmtNum, fmtTime, h, toast } from "./util.js";
 
 export class Sidebar {
-  constructor({ openSession, closeSession, seek, addBookmark }) {
+  constructor({ openSession, closeSession, seek, addBookmark, isOutside, toggleHidden }) {
+    this.isOutside = isOutside || (() => false);
+    this.toggleHidden = toggleHidden;
     this.openSession = openSession;
     this.closeSession = closeSession;
     this.seek = seek;
@@ -24,6 +26,7 @@ export class Sidebar {
     store.on(["dataset", "datasets"], () => { this.selected = null; this.pieces = null; this.renderSessions(true); });
     store.on(["session"], () => { this.renderSessions(); this.renderChannels(); this.renderBookmarks(); });
     store.on(["sel3d", "selTraces", "linkSelection", "editTarget"], () => this.renderChannels());
+    store.on(["hidden3d"], () => this._refreshEyes());
     store.on(["bookmarks"], () => this.renderBookmarks());
     store.on(["downloads"], () => this._onDownloads());
   }
@@ -262,7 +265,99 @@ export class Sidebar {
       parts.push(this._selEditor("3D view", "sel3d", meta));
       parts.push(this._selEditor("Traces", "selTraces", meta));
     }
+    // keep the eye list (and which branches are open) when only the selection changes
+    if (!this._vis || this._vis.meta !== meta) this._vis = { meta, el: this._visibilityCard(meta) };
+    parts.push(this._vis.el);
     el.replaceChildren(...parts);
+    this._refreshEyes();
+  }
+
+  // ------------------------------------------------ show / hide in 3D
+  _visibilityCard(meta) {
+    const ch = meta.channels, u = meta.units;
+    const unitsOf = new Map();
+    u.ids.forEach((id, k) => {
+      const c = u.channel_ids[k];
+      if (!unitsOf.has(c)) unitsOf.set(c, []);
+      unitsOf.get(c).push(k);
+    });
+    const eye = (kind, ids, title) => {
+      const b = h("button", { class: "eye", title, "data-kind": kind, "data-ids": JSON.stringify([].concat(ids)) }, "👁");
+      b.addEventListener("click", (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const list = JSON.parse(b.dataset.ids);
+        this.toggleHidden(kind, list, !b.classList.contains("off"));
+      });
+      return b;
+    };
+    const list = h("div", { class: "vis-list" });
+    for (const p of meta.probes) {
+      const idx = ch.ids.map((_, i) => i).filter((i) => ch.probe_ids[i] === p.id).sort((a, b) => ch.depth_index[b] - ch.depth_index[a]);
+      const nU = idx.reduce((t, i) => t + (unitsOf.get(ch.ids[i])?.length || 0), 0);
+      const det = h("details", {}, h("summary", {}, eye("probes", p.id, "Show / hide this probe"),
+        h("span", { class: "name" }, h("b", {}, p.name), h("span", { class: "muted" }, ` · ${idx.length} channels · ${nU} neurons`))));
+      det.addEventListener("toggle", () => {
+        if (!det.open || det.dataset.built) return;
+        det.dataset.built = "1";
+        // contiguous runs of the same area, from the top of the probe down
+        const groups = [];
+        for (const i of idx) {
+          const name = this.isOutside(i) ? "above the brain" : ch.areas[i] || "no area";
+          const g = groups[groups.length - 1];
+          if (g && g.name === name) g.idx.push(i); else groups.push({ name, idx: [i] });
+        }
+        for (const g of groups) {
+          const ids = g.idx.map((i) => ch.ids[i]);
+          const gu = ids.reduce((t, id) => t + (unitsOf.get(id)?.length || 0), 0);
+          const range = g.idx.length > 1 ? `#${ch.depth_index[g.idx[0]]}–${ch.depth_index[g.idx[g.idx.length - 1]]}` : `#${ch.depth_index[g.idx[0]]}`;
+          const gd = h("details", {}, h("summary", {}, eye("channels", ids, "Show / hide these channels"),
+            h("span", { class: "name" }, g.name, h("span", { class: "muted" }, ` · ${range} · ${gu} neurons`))));
+          gd.addEventListener("toggle", () => {
+            if (!gd.open || gd.dataset.built) return;
+            gd.dataset.built = "1";
+            for (const i of g.idx) {
+              const id = ch.ids[i];
+              const us = unitsOf.get(id) || [];
+              const label = h("span", { class: "name" }, `#${ch.depth_index[i]}`, h("span", { class: "muted" }, us.length ? ` · ${us.length} neuron${us.length === 1 ? "" : "s"}` : ""));
+              if (!us.length) { gd.append(h("div", { class: "leaf" }, eye("channels", id, "Show / hide this channel"), label)); continue; }
+              const cd = h("details", {}, h("summary", {}, eye("channels", id, "Show / hide this channel and its neurons"), label));
+              for (const k of us) {
+                cd.append(h("div", { class: "leaf" }, eye("units", u.ids[k], "Show / hide this neuron"),
+                  h("span", { class: "name" }, `neuron ${u.ids[k]}`,
+                    h("span", { class: "muted" }, ` · ${fmtNum(u.mean_rate[k])} spikes/s${u.good[k] ? "" : " · low quality"}`))));
+              }
+              gd.append(cd);
+            }
+            this._refreshEyes();
+          });
+          det.append(gd);
+        }
+        this._refreshEyes();
+      });
+      list.append(det);
+    }
+    const count = h("span", { class: "muted", "data-hidden-count": "" });
+    const showAll = h("button", { class: "btn small ghost" }, "Show all");
+    showAll.addEventListener("click", () => store.set({ hidden3d: { probes: [], channels: [], units: [] } }));
+    return h("div", { class: "card" },
+      h("div", { class: "row between" }, h("b", {}, "Show in 3D"), count),
+      h("p", { class: "muted", style: { fontSize: "11px", margin: "4px 0 0" } },
+        "Tap 👁 to hide or show a probe, an area, a channel or a single neuron. Channels above the brain are hidden unless you turn them on in Settings."),
+      list, h("div", { class: "row", style: { marginTop: "6px" } }, showAll));
+  }
+
+  _refreshEyes() {
+    const el = this._vis?.el;
+    if (!el) return;
+    const hd = store.get("hidden3d") || { probes: [], channels: [], units: [] };
+    const sets = { probes: new Set(hd.probes), channels: new Set(hd.channels), units: new Set(hd.units) };
+    for (const b of el.querySelectorAll(".eye")) {
+      const ids = JSON.parse(b.dataset.ids);
+      b.classList.toggle("off", ids.every((id) => sets[b.dataset.kind].has(id)));
+    }
+    const n = hd.probes.length + hd.channels.length + hd.units.length;
+    const c = el.querySelector("[data-hidden-count]");
+    if (c) c.textContent = n ? `${hd.probes.length ? `${hd.probes.length} probes, ` : ""}${hd.channels.length} channels, ${hd.units.length} neurons hidden` : "everything shown";
   }
 
   _selEditor(title, key, meta, linked = false) {

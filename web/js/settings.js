@@ -96,6 +96,8 @@ export class SettingsPanel {
     parts.push(this.range("dotSize", "Channel dot size", 0.3, 3, 0.05, (v) => `${v.toFixed(2)}×`));
     parts.push(this.range("unitSize", "Neuron dot size", 0.3, 3, 0.05, (v) => `${v.toFixed(2)}×`));
     parts.push(this.check("showProbes", "Show probe shafts and names"));
+    parts.push(this.select("probeShape", "Probe shape", [["straight", "Straight (fitted line)"], ["registered", "As registered (can bend)"]]));
+    parts.push(this.check("showOutside", "Show channels above the brain"));
     parts.push(this.check("dimUnselected", "Dim channels outside the selection"));
     parts.push(this.select("clipAxis", "Cut the brain", [["none", "No cut"], ["lr", "Left / right (sagittal)"], ["ap", "Front / back (coronal)"], ["dv", "Top / bottom (horizontal)"]]));
     if (s.clipAxis !== "none") parts.push(this.range("clipPos", "Cut position", 0, 1, 0.005, (v) => `${Math.round(v * 100)}%`));
@@ -119,7 +121,7 @@ export class SettingsPanel {
     parts.push(this.range("maxPopRows", "Max firing-rate rows", 0, 10, 1));
     parts.push(this.range("traceHeight", "Row height", 40, 160, 5, (v) => `${v} px`));
     const rows = h("div", { class: "field" }, h("span", {}, "Rows"));
-    for (const [k, label] of [["lfp", "LFP"], ["pop", "Population firing rate"], ["running", "Running speed"], ["pupil", "Pupil diameter"], ["stimulus", "Visual stimulation"], ["events", "Licks, rewards, image changes"]]) {
+    for (const [k, label] of [["lfp", "LFP"], ["channelSpikes", "Spikes under each LFP row"], ["pop", "Population firing rate"], ["running", "Running speed"], ["pupil", "Pupil diameter"], ["stimulus", "Visual stimulation"], ["events", "Licks, rewards, image changes"]]) {
       const cb = h("input", { type: "checkbox", checked: s.rows[k] });
       cb.addEventListener("change", () => this._set("rows", { ...store.get("settings").rows, [k]: cb.checked }));
       rows.append(h("label", { class: "row" }, cb, label));

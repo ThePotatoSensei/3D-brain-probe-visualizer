@@ -187,12 +187,15 @@ def create_app(cache_dir=None) -> FastAPI:
 
     @app.get("/api/datasets/{ds}/sessions/{sid}/traces")
     def traces(ds: str, sid: str, t0: float, t1: float, lfp: str = "", areas: str = "",
-               band: str = "none", width: int = 1200, good_only: bool = True):
+               band: str = "none", width: int = 1200, good_only: bool = True,
+               spike_channels: str = "", spike_radius: int = 2):
         if t1 - t0 > 120:
             raise HTTPException(400, "Window too long (max 120 s)")
         lfp_ids = [int(x) for x in lfp.split(",") if x.strip()]
         area_list = [a for a in areas.split(",") if a.strip()]
-        return state.view(ds, sid).traces(t0, t1, lfp_ids, area_list, band, min(max(width, 100), 4000), good_only)
+        spike_ids = [int(x) for x in spike_channels.split(",") if x.strip()]
+        return state.view(ds, sid).traces(t0, t1, lfp_ids, area_list, band, min(max(width, 100), 4000), good_only,
+                                          spike_channels=spike_ids, spike_radius=max(0, min(spike_radius, 20)))
 
     @app.get("/api/datasets/{ds}/sessions/{sid}/activity")
     def activity(ds: str, sid: str, t0: float, t1: float, bin: float = 0.02, mode: str = "spikes",

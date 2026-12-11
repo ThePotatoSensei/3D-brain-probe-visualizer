@@ -125,8 +125,22 @@ class SessionView:
         return clean(out)
 
     # ---------------------------------------------------------------- traces
+    def units_near(self, channel_id: int, radius: int = 2, good_only: bool = True) -> list[int]:
+        """Units whose peak site is within `radius` sites of the channel, on the same probe."""
+        ch = self.s.channels
+        i = self._ch_pos.get(int(channel_id))
+        if i is None:
+            return []
+        out = []
+        for k, c in enumerate(self._unit_ch_index):
+            if c < 0 or ch.probe_ids[c] != ch.probe_ids[i] or (good_only and not self._good[k]):
+                continue
+            if abs(int(ch.depth_index[c]) - int(ch.depth_index[i])) <= radius:
+                out.append(k)
+        return out
+
     def traces(self, t0, t1, lfp_channels=(), areas=(), band="none", width=1200, good_only=True,
-               pop_bin=0.005, pop_sigma=0.01) -> dict:
+               pop_bin=0.005, pop_sigma=0.01, spike_channels=(), spike_radius=2) -> dict:
         s = self.s
         t0, t1 = max(0.0, float(t0)), min(float(t1), s.duration)
         out = {"t0": t0, "t1": t1, "lfp": [], "pop": [], "missing": []}
@@ -170,6 +184,18 @@ class SessionView:
                 tc = (edges[:-1] + edges[1:]) / 2
                 keep = (tc >= t0) & (tc <= t1)
                 out["pop"].append({"area": area, "n_units": len(sel), "t": enc(tc[keep], "f64"), "y": enc(rate[keep])})
+
+        # spikes of the neurons on each requested channel
+        out["channel_spikes"] = []
+        for c in spike_channels:
+            ks = self.units_near(c, spike_radius, good_only)
+            parts = [st[(st >= t0) & (st < t1)] for st in (self._spikes[k] for k in ks)]
+            offsets = np.concatenate([[0], np.cumsum([len(x) for x in parts])]).astype(np.uint32)
+            times = np.concatenate(parts) if parts else np.zeros(0)
+            out["channel_spikes"].append({
+                "channel_id": int(c), "unit_ids": [int(s.units.ids[k]) for k in ks],
+                "offsets": offsets.tolist(), "times": enc(times, "f64"), "loading": False,
+            })
 
         rt, rv = s.running()
         rt, rv = np.asarray(rt), np.asarray(rv, float)

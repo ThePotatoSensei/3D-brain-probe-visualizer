@@ -13,6 +13,8 @@ export const DEFAULT_SETTINGS = {
   dotSize: 1.0,
   unitSize: 0.8,
   showProbes: true,
+  probeShape: "straight", // "straight" | "registered"
+  showOutside: false,    // channels above the brain surface
   dimUnselected: true,
   clipAxis: "none",      // "none" | "lr" | "ap" | "dv"
   clipPos: 0.5,
@@ -32,7 +34,7 @@ export const DEFAULT_SETTINGS = {
   traceBand: "none",
   maxLfpRows: 6,
   maxPopRows: 3,
-  rows: { lfp: true, pop: true, running: true, pupil: true, stimulus: true, events: true },
+  rows: { lfp: true, channelSpikes: true, pop: true, running: true, pupil: true, stimulus: true, events: true },
   scaleMode: "auto",     // "auto" (fit visible window) | "locked"
   runThreshold: 5,
   traceHeight: 70,
@@ -53,6 +55,7 @@ class Store {
       sel3d: { ...DEFAULT_SELECTION },
       selTraces: { ...DEFAULT_SELECTION },
       linkSelection: true,
+      hidden3d: { probes: [], channels: [], units: [] }, // not drawn in 3D (per session)
       editTarget: "both",     // which selection clicks in 3D edit: "both" | "3d" | "traces"
       bookmarks: [],
       settings: structuredClone(DEFAULT_SETTINGS),
