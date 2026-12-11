@@ -43,7 +43,7 @@ const sidebar = new Sidebar({
   isOutside: (i) => brain.isOutside(i),
   toggleHidden: (kind, ids, hide) => toggleHidden(kind, ids, hide),
 });
-const settingsPanel = new SettingsPanel({
+new SettingsPanel({
   getAreas: () => brain.areaMeshes(),
   onPresetSave: () => savePreset(),
   onPresetLoad: () => $("#preset-file").click(),
@@ -209,28 +209,29 @@ function showTooltip(hit, e) {
   const meta = store.get("session")?.meta;
   if (!hit || !meta) { tooltip.hidden = true; return; }
   const a = loader.activity;
+  // built as elements, not HTML: names come from the data files
   let lines;
   if (hit.kind === "channel") {
     const ch = meta.channels, i = hit.index;
     const probe = meta.probes.find((p) => p.id === ch.probe_ids[i]);
     const v = brain.valueAt("channel", i);
     lines = [
-      `<b>${probe?.name ?? "probe"} · channel #${ch.depth_index[i]}</b>`,
+      h("b", {}, `${probe?.name ?? "probe"} · channel #${ch.depth_index[i]}`),
       `${ch.areas[i] || "no area"} · id ${ch.ids[i]}`,
       v != null && Number.isFinite(v) ? `${fmtNum(v)} ${a?.label ?? ""}` : "",
-      `<span class="muted">click for options</span>`,
+      h("span", { class: "muted" }, "click for options"),
     ];
   } else {
     const u = meta.units, k = hit.index;
     const v = brain.valueAt("unit", k);
     lines = [
-      `<b>Neuron ${u.ids[k]}</b>`,
+      h("b", {}, `Neuron ${u.ids[k]}`),
       `${u.areas[k] || "no area"} · mean ${fmtNum(u.mean_rate[k])} spikes/s`,
       v != null && Number.isFinite(v) ? `now ${fmtNum(v)} spikes/s` : "",
-      u.good[k] ? "quality ok" : `<span style="color:#ffb347">low quality</span>`,
+      u.good[k] ? "quality ok" : h("span", { style: { color: "#ffb347" } }, "low quality"),
     ];
   }
-  tooltip.innerHTML = lines.filter(Boolean).join("<br>");
+  tooltip.replaceChildren(...lines.filter(Boolean).flatMap((x, j) => (j ? [h("br"), x] : [x])));
   const r = $("#view3d").getBoundingClientRect();
   tooltip.style.left = `${e.clientX - r.left + 14}px`;
   tooltip.style.top = `${e.clientY - r.top + 14}px`;
@@ -238,9 +239,6 @@ function showTooltip(hit, e) {
 }
 
 // ------------------------------------------------------------------ trace rows
-// Channel rows in the trace panel: [{id, lfpId}], one row per selected channel.
-// lfpId is the channel whose LFP is drawn (the nearest recorded one when this
-// channel has no LFP of its own).
 let unitIdx = { meta: null, map: null };
 function unitIndexOf(meta) {
   if (unitIdx.meta !== meta) unitIdx = { meta, map: new Map(meta.units.ids.map((u, k) => [u, k])) };
@@ -276,6 +274,9 @@ function neuronsNear(meta) {
   return map;
 }
 
+// Channel rows in the trace panel: [{id, lfpId}], one row per selected channel.
+// lfpId is the channel whose LFP is drawn (the nearest recorded one when this
+// channel has no LFP of its own).
 function traceChannels() {
   const s = store.get("session");
   const rows = store.get("settings").rows;
@@ -508,8 +509,7 @@ function updateReadout() {
   $("#clock").textContent = s ? `${fmtTime(t)} / ${fmtTime(s.meta.duration)}` : "";
 }
 
-// ------------------------------------------------------------------ session
-// ------------------------------------------------------------------ downloads on demand
+// ------------------------------------------------------------------ opening a session
 let pendingOpen = null;
 let loadingFor = null;
 
@@ -529,13 +529,15 @@ function renderLoading() {
   const el = $("#loading");
   if (!loadingFor) { el.hidden = true; return; }
   const st = downloadState(loadingFor.dataset, loadingFor.id, "session");
-  const label = loadingFor.dataset === "demo" ? "demo session" : `session ${loadingFor.id}`;
+  const name = sidebar.sessions.get(loadingFor.dataset)?.find((x) => x.id === loadingFor.id)?.label || "session";
   el.hidden = false;
   el.replaceChildren(
-    h("b", {}, `Downloading ${label}…`),
-    h("div", { class: "muted" }, st?.bytes ? `${fmtBytes(st.bytes)} so far` : "Starting"),
+    h("b", {}, loadingFor.dataset === "demo" ? `Loading ${name}…` : `Reading the info of ${name}…`),
+    h("div", { class: "muted" }, [st?.step, st?.bytes ? `${fmtBytes(st.bytes)} so far` : ""].filter(Boolean).join(" · ") || "Starting"),
     h("div", { class: "progress indeterminate" }, h("div", {})),
-    h("div", { class: "muted", style: { fontSize: "11px" } }, "It opens by itself when ready. Only the first time is slow; after that it is stored on your computer."));
+    h("div", { class: "muted", style: { fontSize: "11px" } }, loadingFor.dataset === "demo"
+      ? "It opens by itself when ready."
+      : "Only the small info part (a few MB) is read now; it opens by itself when ready, and then you choose what else to download."));
 }
 
 function probeOfPiece(piece) {
@@ -748,7 +750,7 @@ function addBookmark(label = "") {
 
 const JUMP_LABELS = {
   stimulus_onsets: "Stimulus onsets", image_changes: "Image changes", rewards: "Rewards", licks: "Licks",
-  epochs: "Stimulus blocks", bookmarks: "Bookmarks",
+  epochs: "Session parts", bookmarks: "Bookmarks",
 };
 
 function buildJumpKinds() {
@@ -870,7 +872,7 @@ store.on(["bookmarks"], () => {
 });
 
 store.on(["playing"], () => {
-  $("#btn-play").innerHTML = store.get("playing") ? "&#10074;&#10074;" : "&#9654;";
+  $("#btn-play").textContent = store.get("playing") ? "\u275A\u275A" : "\u25B6";
   requestData();
 });
 
@@ -883,9 +885,11 @@ store.on(["downloads"], () => {
 function currentNotes() {
   const s = store.get("session");
   if (!s || !loader.traces) return {};
+  const missing = new Map((loader.traces.missing || []).flatMap((m) => m.channels.map((c) => [c, m])));
   const out = {};
-  for (const m of loader.traces.missing || []) {
-    for (const c of m.channels) out[`lfp-${c}`] = lfpNote(m, probeOfPiece(m.piece));
+  for (const { id, lfpId } of traceChannels()) {
+    const m = lfpId != null ? missing.get(lfpId) : null;
+    if (m) out[`ch-${id}`] = lfpNote(m, probeOfPiece(m.piece));
   }
   return out;
 }

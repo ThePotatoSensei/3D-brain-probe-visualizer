@@ -1,4 +1,5 @@
-// Reads Allen NWB files (HDF5) straight from DANDI inside a Web Worker.
+// Reads NWB files (HDF5) straight from DANDI inside a Web Worker: Allen Visual
+// Coding / Visual Behavior / OpenScope, Steinmetz 2019 and IBL layouts.
 //
 // h5wasm opens each remote file as a "lazy file": every read the HDF5
 // library makes becomes an HTTP range request for a 1 MB block. Only the
@@ -271,7 +272,7 @@ function unitQuality(u, nUnits) {
   return null;
 }
 
-// running speed from a wheel position (mm or cm) when there is no treadmill speed
+// running speed from a wheel position (mm, cm, m or radians of a 3.1 cm wheel) when there is no treadmill speed
 function wheelSpeed(f) {
   const g = findSeries(get(f, "acquisition"), 0, (s) => /wheel/i.test(nameOf(s)) && s.keys().includes("data"))
     || findSeries(get(f, "processing"), 0, (s) => /wheel/i.test(nameOf(s)) && /pos/i.test(nameOf(s)) && s.keys().includes("data"));
@@ -284,7 +285,7 @@ function wheelSpeed(f) {
   const unit = String(dataDs.attrs?.unit?.value ?? "mm").toLowerCase();
   // raw values times "conversion" give the unit (Steinmetz: encoder ticks x 0.135 = mm)
   const conv = num(dataDs.attrs?.conversion?.value ?? 1) || 1;
-  const toCm = conv * (unit.startsWith("mm") ? 0.1 : unit.startsWith("cm") ? 1 : unit.startsWith("m") ? 100 : 0.1);
+  const toCm = conv * (unit.startsWith("rad") ? 3.1 : unit.startsWith("mm") ? 0.1 : unit.startsWith("cm") ? 1 : unit.startsWith("m") ? 100 : 0.1);
   // speed at 20 Hz from position changes over 0.1 s
   const out = { t: [], v: [] };
   let j = 0;
@@ -414,11 +415,6 @@ function taskStimuli(f) {
   return out;
 }
 
-// left/right contrast task and passive replay, with choice and outcome per trial
-function taskDetails(f) {
-  return contrastTables(f);
-}
-
 // LFP stored inside the session file (one series per probe, or one for all):
 // [{path, probes: [probe ids]}]
 function lfpSeriesInFile(f, ch) {
@@ -433,8 +429,7 @@ function lfpSeriesInFile(f, ch) {
       if (keys.includes("data") && keys.includes("electrodes")) {
         const d = s.get("data");
         if (!d.shape || d.shape.length !== 2) continue;
-        let rate = NaN;
-        if (keys.includes("starting_time")) rate = num(s.get("starting_time").attrs?.rate?.value ?? NaN);
+        const rate = keys.includes("starting_time") ? seriesRate(s, d.shape[0]) : NaN;
         const name = `${k} ${s.attrs?.description?.value ?? ""}`;
         if (!(rate <= 5000 || /lfp|local field/i.test(name))) continue; // skip 30 kHz raw data
         if (seen.has(s.path)) continue;
@@ -854,13 +849,12 @@ const ops = {
     if (series) { lfpPaths.set(key, series); lfpCache.delete(key); }
     return { ok: true };
   },
-  close({ key }) { const f = files.get(key); if (f) { try { f.close(); } catch { /* ignore */ } files.delete(key); names.delete(key); lfpCache.delete(key); } return true; },
   session({ key }) { return readSession(files.get(key)); },
   stimulus({ key }) {
     const f = files.get(key);
     let templates = {};
     try { templates = readTemplates(f); } catch { /* none */ }
-    return { tables: [...readStimulusDetails(f), ...taskDetails(f)], templates };
+    return { tables: [...readStimulusDetails(f), ...contrastTables(f)], templates };
   },
   lfpInfo({ key }) { const L = lfpInfo(key); return { n: L.n, nch: L.nch, ids: Array.from(L.ids), fs: L.rateGuess }; },
   lfp({ key, t0, t1 }) { const r = readLfp(key, t0, t1); trimCache(key); return r; },

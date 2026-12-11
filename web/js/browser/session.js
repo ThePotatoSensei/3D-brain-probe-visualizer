@@ -1,6 +1,6 @@
 // A session opened in the browser: metadata and behaviour read from the NWB
-// session file, spikes from the on-device spike store, LFP streamed from the
-// probe files. Produces the same shapes as the Python server's API, so the
+// session file, spikes from the on-device spike store, LFP from stored blocks or
+// streamed from the files. Produces the same shapes as the Python server's API, so the
 // viewer works unchanged with either backend.
 
 import { bandpass, bandRange, detectRipples, gaussianSmooth, lowerBound, meanBins, minmaxDecimate, rippleEnvelope, rng, robustStats, spectrogram } from "./signal.js";
@@ -10,7 +10,7 @@ const goodUnit = (isi, pres, amp) =>
 
 export class BrowserSession {
   // record: {dataset, id, label, info, probes: [{id, name, url}]}
-  // services: {lfp(probe, t0, t1) -> {t, data, nch, ids, fs}, lfpIds(probe), spikes: SpikeStore}
+  // services: {lfp(probe, t0, t1) -> {t, data, nch, ids, fs}, knownLfpIds(probe), spikes: SpikeStore}
   constructor(record, services) {
     this.record = record;
     this.dataset = record.dataset;
@@ -119,7 +119,7 @@ export class BrowserSession {
     const nullIfNaN = (v) => (Number.isFinite(v) ? v : null);
     return {
       dataset: this.dataset, session_id: this.id, label: this.label, description: this.description, duration: this.duration,
-      probes: this.probes.map((p) => ({ ...p, lfp_fs: 1250, lfp_channels: lfpCh[p.id] })),
+      probes: this.probes.map((p) => ({ ...p, lfp_channels: lfpCh[p.id] })),
       channels: {
         ids: ch.ids, probe_ids: ch.probe_ids, ap: ch.ap.map(nullIfNaN), dv: ch.dv.map(nullIfNaN), lr: ch.lr.map(nullIfNaN),
         areas: ch.areas, depth_index: ch.depth_index, vertical: ch.vertical,

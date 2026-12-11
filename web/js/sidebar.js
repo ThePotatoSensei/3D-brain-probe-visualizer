@@ -1,8 +1,8 @@
-// Sidebar tabs: Sessions (browse, download, open), Cache (sizes, delete one or
-// many), Channels (selection for the 3D view and the traces), Bookmarks.
+// Side panel tabs: Sessions (browse and open; the open session's task, parts and
+// files), Channels (selection for the 3D view and the traces), Bookmarks, Cache
+// (what is stored on this device: sizes, delete one or many).
 
 import { api, supports } from "./api.js";
-import { lfpDownloadCard } from "./lfp-download.js";
 import { downloadState, fetchPiece } from "./downloads.js";
 import { DEFAULT_SELECTION, describeSelection, selectedChannels, store } from "./store.js";
 import { partInfo, projectOf, taskInfo } from "./tasks.js";
@@ -40,8 +40,9 @@ export class Sidebar {
     this.sessions = new Map();   // dataset -> list
     this.selected = null;        // session id highlighted in the list
     this.pieces = null;
-    this.jobs = new Map();       // "ds/sid" -> job
     this.filter = "";
+    this.canPlan = false;        // the website can choose what to download; the Python server cannot
+    supports("sessionSizes").then((v) => { this.canPlan = v; this._renderDetail(); }).catch(() => {});
 
     for (const tab of $$(".tab")) {
       tab.addEventListener("click", () => this.showTab(tab.dataset.tab));
@@ -174,7 +175,7 @@ export class Sidebar {
     h("span", { class: "pt" }, `${fmtTime(p.start).replace(/\.\d+$/, "")}`),
     h("span", {}, h("div", { class: "pn" }, p.name.replaceAll("_", " ") + (p.n > 1 ? ` ×${p.n}` : "")), ((t) => (t ? h("div", { class: "pd" }, t) : ""))(explain(p.name))))));
     const planLine = h("span", { class: "plan-line" }, this._plan?.key === `${dsKey}/${sid}` ? this._plan.text : "");
-    const planBtn = dsKey === "demo" ? "" : h("div", { class: "plan-row" },
+    const planBtn = dsKey === "demo" || !this.canPlan ? "" : h("div", { class: "plan-row" },
       h("button", { class: "btn primary small", onclick: () => window.dispatchEvent(new Event("brainviz:plan")) }, "What to download…"), planLine);
     const card = h("div", { class: "open-card" },
       h("div", { class: "oc-title" }, m.label),
@@ -189,7 +190,7 @@ export class Sidebar {
     if (failed) { const f = card.querySelector("details.fold:last-of-type"); if (f) f.open = true; }
     el.replaceChildren(card);
     this._markPart();
-    if (dsKey !== "demo") this._refreshPlan(dsKey, sid);
+    if (dsKey !== "demo" && this.canPlan) this._refreshPlan(dsKey, sid);
   }
 
   // one-line summary of what is downloaded (refreshed at most every 3 s)
@@ -197,7 +198,6 @@ export class Sidebar {
     const key = `${dsKey}/${sid}`;
     if (this._plan?.key === key && Date.now() - this._plan.at < 3000) return;
     if (this._planBusy) return;
-    if (!(await supports("sessionSizes"))) return;
     this._planBusy = true;
     try {
       const sz = await api.sessionSizes(dsKey, sid);
@@ -226,7 +226,7 @@ export class Sidebar {
       const st = downloadState(dsKey, sid, p.key);
       let right;
       if (p.cached) right = h("span", { class: "badge" }, p.kind === "lfp" && p.note ? "streamed" : "ready");
-      else if (p.kind === "spikes") right = h("span", { class: "size" }, p.note || "");
+      else if (p.kind === "spikes") right = h("span", { class: "size" }); // its state is in the note
       else if (st && st.status !== "error") right = h("span", { class: "size" }, st.bytes ? fmtBytes(st.bytes) : "starting…");
       else {
         right = h("button", { class: "btn small", title: st?.error || "" }, st?.status === "error" ? "Retry" : "Download");
@@ -239,37 +239,13 @@ export class Sidebar {
     const missingLfp = this.pieces.filter((p) => p.kind === "lfp" && !p.cached && !downloadState(dsKey, sid, p.key));
     body.append(
       ...rows,
-      h("p", { class: "muted", style: { fontSize: "11px", margin: "8px 0" } },
-        "Clicking a session downloads its session file (spikes, running, pupil, stimuli) and opens it. Each probe's LFP downloads the first time you look at it. You can also get files here ahead of time."),
+      h("p", { class: "muted", style: { fontSize: "11px", margin: "8px 0" } }, this.canPlan
+        ? "Opening a session reads only its info. “What to download…” keeps spike times and LFP on this device; LFP that is not kept is read from DANDI while you watch."
+        : "Opening a session downloads its session file (spikes, running, pupil, stimuli). Each probe's LFP downloads the first time you look at it. You can also get files here ahead of time."),
       ...(missingLfp.length > 1
         ? [h("button", { class: "btn small", onclick: () => this._get(dsKey, sid, missingLfp.map((p) => p.key)) }, `Download LFP for all ${missingLfp.length} probes`)]
         : []));
     return body;
-  }
-
-  // choose which LFP (probes, time, channels) to keep on this device; website only
-  async _appendLfpCard(el, dsKey, sid) {
-    const open = store.get("session");
-    const key = `${dsKey}/${sid}`;
-    if (dsKey === "demo" || !(await supports("downloadLfp")) || !el.isConnected) return;
-    if (open && `${open.dataset}/${open.id}` === key && !open.meta.probes.some((p) => p.lfp)) return; // nothing to keep: no LFP in this recording
-    if (!open || `${open.dataset}/${open.id}` !== key) {
-      if (!el.querySelector(".lfp-note")) el.append(h("p", { class: "muted small lfp-note" }, "Open this session to choose which LFP to keep on this device."));
-      return;
-    }
-    if (this._lfpCard?.key !== key) {
-      this._lfpCard = {
-        key,
-        el: lfpDownloadCard({
-          ds: dsKey, sid, meta: open.meta,
-          time: () => store.get("time"),
-          isOutside: (i) => this.isOutside(i),
-          traceChannels: () => selectedChannels(store.get("selTraces"), open.meta),
-          onDone: () => this._loadPieces({ quiet: true }),
-        }),
-      };
-    }
-    if (el.isConnected && !el.contains(this._lfpCard.el)) el.append(this._lfpCard.el);
   }
 
   _get(dsKey, sid, keys) {
@@ -494,11 +470,6 @@ export class Sidebar {
       store.set(linked ? { sel3d: next, selTraces: { ...next } } : { [key]: next });
     };
     const name = `mode-${key}`;
-    const radio = (mode, label, extra) => {
-      const r = h("input", { type: "radio", name, value: mode, checked: sel.mode === mode });
-      r.addEventListener("change", () => update({ mode }));
-      return h("label", {}, r, label, extra || null);
-    };
     const probeSel = h("select", {}, meta.probes.map((p) => h("option", { value: p.id, selected: sel.probe === p.id }, p.name)));
     probeSel.addEventListener("change", () => update({ mode: "probe", probe: +probeSel.value }));
     const areas = Object.keys(meta.areas).sort();
@@ -515,9 +486,13 @@ export class Sidebar {
       chSel.append(g);
     }
     chSel.addEventListener("change", () => update({ mode: "channel", channel: +chSel.value }));
-    // make the pickers usable before their mode is chosen
-    if (sel.probe == null && meta.probes.length) sel.probe = meta.probes[0].id;
-    if (sel.area == null && areas.length) sel.area = areas[0];
+    // choosing a mode takes what its picker shows (its first entry until one is picked)
+    const picked = { probe: () => ({ probe: +probeSel.value }), area: () => ({ area: areaSel.value }), channel: () => ({ channel: +chSel.value }) };
+    const radio = (mode, label, extra) => {
+      const r = h("input", { type: "radio", name, value: mode, checked: sel.mode === mode });
+      r.addEventListener("change", () => update({ mode, ...(picked[mode]?.() || {}) }));
+      return h("label", {}, r, label, extra || null);
+    };
 
     const box = h("div", { class: "card" },
       h("div", { class: "row between" }, h("b", {}, title), h("span", { class: "muted" }, describeSelection(sel, meta))),
@@ -529,7 +504,7 @@ export class Sidebar {
         radio("custom", "Custom set (click dots in 3D or tick below)")));
     if (sel.mode === "custom") box.append(this._customList(sel, meta, update));
     box.append(h("div", { class: "row", style: { marginTop: "8px" } },
-      h("button", { class: "btn small ghost", onclick: () => update({ ...DEFAULT_SELECTION, probe: sel.probe, area: sel.area }) }, "Reset"),
+      h("button", { class: "btn small ghost", onclick: () => update({ ...DEFAULT_SELECTION }) }, "Reset"),
       h("button", { class: "btn small ghost", onclick: () => update({ mode: "custom", custom: selectedChannels(sel, meta) }) }, "Copy to custom")));
     return box;
   }

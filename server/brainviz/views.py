@@ -140,6 +140,14 @@ class SessionView:
                 cache[cid] = None
         return cache[cid]
 
+    def _speed_at(self):
+        """Running speed at a time (nearest later sample), for the ripple detector; None without running data."""
+        if not hasattr(self, "_speed_fn"):
+            rt, rv = self.s.running()
+            rt, rv = np.asarray(rt), np.asarray(rv, float)
+            self._speed_fn = (lambda x: rv[min(len(rv) - 1, np.searchsorted(rt, x))]) if len(rt) else None
+        return self._speed_fn
+
     def _running_range(self):
         _, v = self.s.running()
         v = np.asarray(v, float)
@@ -199,10 +207,7 @@ class SessionView:
                 if int(cid) in spectro:
                     tc, f, db = spectrogram(t, data[i], fs, t0, t1, cols=min(400, max(50, int(width) // 3)))
                     stats = self._ripple_baseline(pid, int(cid), (t0 + t1) / 2, fs)
-                    rt, rv = s.running()
-                    rt, rv = np.asarray(rt), np.asarray(rv, float)
-                    speed_at = (lambda x: rv[min(len(rv) - 1, np.searchsorted(rt, x))]) if len(rt) else None
-                    rip, rej = detect_ripples(t, data[i], fs, stats, speed_at, run_max)
+                    rip, rej = detect_ripples(t, data[i], fs, stats, self._speed_at(), run_max)
                     out["spectro"].append({"channel_id": int(cid), "t": enc(tc, "f64"), "f": enc(f), "db": enc(db.ravel()),
                                            "ripples": [r for r in rip if t0 <= r["peak"] <= t1], "rejected": rej,
                                            "baseline_s": round(stats["seconds"]) if stats else None})

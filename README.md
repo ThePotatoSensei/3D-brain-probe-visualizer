@@ -1,6 +1,6 @@
 # 3D brain probe visualizer
 
-A web page for exploring Allen Institute Neuropixels recordings. A translucent 3D mouse brain shows where every probe, recording channel and neuron sits, and they light up with activity while the classic stacked traces play alongside, all on one shared time cursor.
+A web page for exploring public Neuropixels recordings (Allen Institute, OpenScope, Steinmetz et al. 2019, the IBL Brain-Wide Map). A translucent 3D mouse brain shows where every probe, recording channel and neuron sits, and they light up with activity while the classic stacked traces play alongside, all on one shared time cursor.
 
 ![The viewer during a sharp-wave ripple: CA1 lights up in 3D while the traces show the ripple, the population burst and the still mouse](docs/screenshot.png)
 
@@ -8,18 +8,19 @@ A web page for exploring Allen Institute Neuropixels recordings. A translucent 3
 
 ## What it does
 
-- **Several datasets, plus an offline demo.** Switch between [Visual Coding – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-coding-neuropixels) and [Visual Behavior – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-behavior-neuropixels) at the top; under **More datasets** (website):
-  - **Functional Connectivity** – the Visual Coding functional-connectivity stimulus set ([DANDI 000022](https://dandiarchive.org/dandiset/000022)).
-  - **Steinmetz 2019** – "Distributed coding of choice, action and engagement across the mouse brain" ([DANDI 000017](https://dandiarchive.org/dandiset/000017)): ~30,000 neurons in 42 regions during a left/right contrast task. Spikes, wheel, pupil, licks, trials; these files have no LFP.
-  - **OpenScope** – Allen OpenScope Neuropixels projects: Predictive Processing ([001637](https://dandiarchive.org/dandiset/001637)), Cross-Species V2 ([001568](https://dandiarchive.org/dandiset/001568)), Psycode ([001417](https://dandiarchive.org/dandiset/001417)).
-  The **Demo** dataset is synthetic and works without internet, so every feature can be tried right away.
-- **One click to open.** Click a session: if it is not on your computer yet, its session file (spikes, running, pupil, stimuli) downloads with a progress bar and the session opens by itself. Each probe's LFP file downloads the first time you look at that probe's traces or switch the glow to LFP (this can be turned off in Settings). Everything is stored in a local cache, so the next time it opens instantly.
-- **Cache manager.** See the size of every downloaded piece and delete pieces or whole sessions one by one or in bulk.
+- **Several datasets, plus an offline demo.** Pick one in the **Dataset** menu at the top:
+  - **Allen Institute:** [Visual Coding – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-coding-neuropixels) ([DANDI 000021](https://dandiarchive.org/dandiset/000021)), [Visual Behavior – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-behavior-neuropixels) ([000713](https://dandiarchive.org/dandiset/000713)), Functional Connectivity ([000022](https://dandiarchive.org/dandiset/000022)), and OpenScope projects recorded on the same pipeline: Predictive Processing ([001637](https://dandiarchive.org/dandiset/001637)), Cross-Species V2 ([001568](https://dandiarchive.org/dandiset/001568)), Psycode ([001417](https://dandiarchive.org/dandiset/001417)), Global/Local Oddball ([000253](https://dandiarchive.org/dandiset/000253)), Vision2Hippocampus ([000690](https://dandiarchive.org/dandiset/000690)).
+  - **Other labs:** Steinmetz et al. 2019 ([000017](https://dandiarchive.org/dandiset/000017)): ~30,000 neurons in 42 regions during a left/right contrast task, no LFP in these files. IBL Brain-Wide Map ([000409](https://dandiarchive.org/dandiset/000409)): recordings across almost the whole brain during a visual decision task; only the processed files are used, so no LFP.
+  - **Demo:** synthetic sessions that work without internet, so every feature can be tried right away.
+- **You choose what to download (website).** Opening a session reads only its info (a few MB). A **What to download** window then shows what the session's files on DANDI contain and their sizes, and lets you keep spike times (all or nothing) and LFP (which probes, which stretch of time, which channels) on your device, with a live size and time estimate. LFP you do not keep is streamed while you watch.
+- **What the mouse does.** The Sessions tab explains each dataset's task and lists the parts of the open session (task blocks, passive replay, stimulus blocks, spontaneous activity) with what each means; click one to jump there.
+- **Cache manager.** See the size of every stored piece and delete pieces or whole sessions one by one or in bulk.
 - **3D brain.** Brain and brain-area meshes from the Allen CCF atlas, with probe shafts, channels and neurons (units) placed at their atlas coordinates. Channels light up by **spike rate** (default) or **LFP band power** (theta, gamma, ripple, …). The channels shown in the trace panel are marked in white.
-- **Trace panel.** LFP of the chosen channels, population firing rate per area, running speed, pupil diameter, visual stimulation ON/OFF and, for Visual Behavior, licks, rewards and image changes. Each row has a scale bar.
+- **Trace panel.** LFP and spike rasters of the chosen channels, population firing rate per area, running speed, pupil diameter, visual stimulation ON/OFF and task events (licks, rewards, image changes). Optional spectrogram rows with a sharp-wave ripple detector. Each row has a scale bar.
+- **Stimulus and behaviour windows.** Small movable windows over the 3D view show what was on the mouse's screen (gratings, Gabors, flashes, images, the two-sided contrast task) and the mouse's pupil, running speed, licks and rewards.
 - **Channel selection, in both views.** All channels, one probe, one brain area, one channel or a custom set (click dots in 3D or tick them in a list). The 3D view and the traces can share a selection or keep their own.
 - **Timeline and bookmarks.** A whole-session timeline with stimulus blocks, running speed and population rate. Click or drag to move, scroll to zoom. Bookmark moments with **B** and jump back to them.
-- **Playback.** Play at 0.05× to 5×, or jump to the next stimulus onset, image change, reward, lick, stimulus block or bookmark.
+- **Playback.** Play at 0.05× to 5×, jump to the next stimulus onset, image change, reward, lick, session part or bookmark, or type a time to go to.
 - **Lots of settings.** Brain and area opacity, per-area colour and visibility, dot sizes, a cut plane, colour map, brightness, time resolution, a quality filter for neurons, trace window, LFP filter band, which rows to show, row height and more. Save and load everything as a JSON **preset**.
 - **Runs anywhere you can open a browser.** The server can run on your laptop or on a home server; any device that can reach it opens the page. It works fully offline once the data is cached (brain meshes included).
 
@@ -27,11 +28,11 @@ A web page for exploring Allen Institute Neuropixels recordings. A translucent 3
 
 **https://thepotatosensei.github.io/3D-brain-probe-visualizer/**
 
-The website is only the viewer: your browser reads the Allen recordings straight from the [DANDI archive](https://dandiarchive.org) (Visual Behavior – Neuropixels, dandiset 000713, and Visual Coding – Neuropixels, dandiset 000021) and keeps what you download on your own device.
+The website is only the viewer: your browser reads the recordings straight from the [DANDI archive](https://dandiarchive.org) and keeps what you choose on your own device.
 
-- **Session info and behaviour:** read from the session file in a few seconds (a few MB).
-- **Spike times:** download in the background with several parallel readers and are stored on your device, so the next visit is instant. While they arrive, the glow and firing-rate rows fill in.
-- **LFP:** streamed from the probe files, only the seconds you are looking at.
+- **Session info and behaviour:** read from the session file when you open a session (a few MB).
+- **Spike times:** downloaded when you choose them, with several parallel readers, and stored on your device, so the next visit is instant. While they arrive, the glow and firing-rate rows fill in.
+- **LFP:** stored for the probes, times and channels you choose; anything else is streamed from the files, only the seconds you are looking at.
 - **Cache tab:** shows what is stored and deletes it, per session or in bulk.
 
 It works on phones and tablets too. LFP needs an internet connection; spikes and session info work offline once stored. The site rebuilds itself from this repository on every push (see `.github/workflows/website.yml`), including the Allen brain meshes, which GitHub's build machines download from the Allen Institute.
@@ -58,7 +59,7 @@ pip install -e ".[allen]"
 brainviz
 ```
 
-The first time you open the Visual Coding or Visual Behavior tab, the session tables are downloaded (internet needed). After that, everything you have downloaded works offline.
+The Python server offers the demo, Visual Coding and Visual Behavior datasets (the other datasets and the "What to download" window are website features). The first time you open Visual Coding or Visual Behavior, the session tables are downloaded (internet needed). After that, everything you have downloaded works offline.
 
 Allen files are large (gigabytes per session, and each probe's LFP file adds more), so the first open of a session takes a while. AllenSDK always fetches whole files, which is why there is a wait at all. The page shows progress, and LFP is only fetched for the probes you actually look at.
 
@@ -140,27 +141,25 @@ The page talks to one of two backends with the same calls, chosen automatically:
 - **Website (browser backend):** `web/js/browser/` reads NWB files from DANDI with [h5wasm](https://github.com/usnistgov/h5wasm) in Web Workers, stores spikes in the browser's private file system, and does the filtering and binning in JavaScript.
 - **Python server:** `brainviz` serves the page and uses AllenSDK and the local cache folder.
 
-When the page is served by the Python server it uses it; otherwise it runs fully in the browser. Force one with `?backend=browser` or `?backend=server`. `web/dandi-test/` is the streaming test page used to check the approach.
+When the page is served by the Python server it uses it; otherwise it runs fully in the browser. Force one with `?backend=browser` or `?backend=server`.
 
 ## Status and next steps
 
-This is the first version. The demo dataset is tested end to end in both backends. The streaming test page was run against real Visual Behavior files on DANDI (session file opened in 1.7 s, 2 s of LFP in 0.3 s once playing). The website's DANDI path is tested against a local copy of the archive API with files in the same layout, but **not yet against live DANDI sessions**, and the Python server's Allen adapters have not yet been run against live Allen downloads. Expect some fixes on first use with real sessions.
+The demo dataset is tested end to end in both backends. The website has been used with live DANDI sessions from Visual Coding, Steinmetz 2019, OpenScope and the IBL Brain-Wide Map; its automated tests run against a local copy of the archive API with files built in each dataset's layout. The Python server's Allen adapters have not yet been run against live Allen downloads.
 
 Planned next:
 
-- Download only a time range or a set of channels, by streaming slices of the NWB files instead of downloading whole files.
-- A ripple detector to jump between sharp-wave ripples.
+- IBL LFP, streamed from the large raw files.
 - Several sessions or mice in the same brain.
-- A panel showing the image or grating the mouse saw.
 - Screenshot and video export.
 
 ## Credits
 
-Data and atlas: [Allen Institute for Brain Science](https://alleninstitute.org/), through the [AllenSDK](https://github.com/AllenInstitute/AllenSDK). 3D: [three.js](https://threejs.org/) (MIT). Plots: [uPlot](https://github.com/leeoniya/uPlot) (MIT).
+Data: [Allen Institute](https://alleninstitute.org/) (Brain Observatory, OpenScope; atlas meshes from the Allen CCF), Steinmetz et al. 2019, and the [International Brain Laboratory](https://www.internationalbrainlab.com/), all through the [DANDI archive](https://dandiarchive.org); the Python server uses the [AllenSDK](https://github.com/AllenInstitute/AllenSDK). NWB reading in the browser: [h5wasm](https://github.com/usnistgov/h5wasm). 3D: [three.js](https://threejs.org/) (MIT). Plots: [uPlot](https://github.com/leeoniya/uPlot) (MIT).
 
 ## Privacy and usage counting
 
-The website can count how much it is used with [GoatCounter](https://www.goatcounter.com), a privacy-friendly counter without cookies or personal identifiers. It counts one visit per page load and, at most once per visit, which features were used: opening a Visual Coding / Visual Behavior / demo session, downloading LFP, turning on the spectrogram or the stimulus screen, moving the traces, saving or loading a preset, copying diagnostics. It does not record which sessions, channels or times anyone looks at, and the data people download goes straight from DANDI to their device. The website counts at https://brainprobe.goatcounter.com (the site name is set in `.github/workflows/website.yml`; a repository variable `GOATCOUNTER_CODE` overrides it). Local copies and the Python server never count anything.
+The website can count how much it is used with [GoatCounter](https://www.goatcounter.com), a privacy-friendly counter without cookies or personal identifiers. It counts one visit per page load and, at most once per visit, which features were used: opening a session (which dataset, not which session), downloading LFP, turning on the spectrogram, the stimulus screen or the behaviour window, moving the traces, saving or loading a preset, copying diagnostics. It does not record which sessions, channels or times anyone looks at, and the data people download goes straight from DANDI to their device. The website counts at https://brainprobe.goatcounter.com (the site name is set in `.github/workflows/website.yml`; a repository variable `GOATCOUNTER_CODE` overrides it). Local copies and the Python server never count anything.
 
 ## License
 

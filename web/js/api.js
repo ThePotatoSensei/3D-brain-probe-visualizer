@@ -45,7 +45,6 @@ const serverApi = {
   pieces: (d, s) => request(`${ds(d, s)}/pieces`),
   download: (d, s, pieces) => request(`${ds(d, s)}/download`, { method: "POST", body: { pieces } }),
   job: (id) => request(`/api/jobs/${id}`),
-  jobs: () => request("/api/jobs"),
   cache: () => request("/api/cache"),
   deleteCache: (keys) => request("/api/cache/delete", { method: "POST", body: { keys } }),
   meta: (d, s) => request(`${ds(d, s)}/meta`),

@@ -16,7 +16,7 @@ function fmtDur(sec) {
 
 let openDialog = null;
 
-export function closeDownloadPlan() {
+function closeDownloadPlan() {
   openDialog?.close();
 }
 

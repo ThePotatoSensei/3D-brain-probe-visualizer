@@ -148,8 +148,6 @@ const ops = {
     return counts;
   },
 
-  close() { closeAll(); return true; },
-
   // small files (session metadata JSON) next to the spikes
   async putText({ dir, name, text }) {
     const d = await dirFor(dir);

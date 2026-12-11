@@ -175,9 +175,6 @@ function insideTester(pos, faces) {
   };
 }
 
-// shortest distance between segments p1-q1 and p2-q2
-function segmentDistance(p1, q1, p2, q2) { return segmentClosest(p1, q1, p2, q2).d; }
-
 // closest points of two segments: {d, a, b}
 function segmentClosest(p1, q1, p2, q2) {
   const d1 = q1.clone().sub(p1), d2 = q2.clone().sub(p2), r = p1.clone().sub(p2);

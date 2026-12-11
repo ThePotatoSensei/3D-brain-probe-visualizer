@@ -186,7 +186,6 @@ body.sidebar-hidden .sidebar { display: none; }
 .badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #173826; color: var(--ok); border: 1px solid #245a3a; margin-left: 6px; }
 .row { display: flex; align-items: center; gap: 8px; }
 .row.between { justify-content: space-between; }
-.stack { display: flex; flex-direction: column; gap: 6px; }
 .piece { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .piece:last-child { border-bottom: 0; }
 .piece label { flex: 1; cursor: pointer; }
@@ -238,11 +237,10 @@ body.sidebar-hidden .sidebar { display: none; }
   .brand span:not(.logo), .top-actions .ghost { display: none; }
   .session-title { min-width: 60px; }
   .layout { grid-template-columns: minmax(0, 1fr); position: relative; }
-  /* legends and readout: smaller and out of each other's way */
+  /* legends: smaller and out of each other's way */
   .legend { font-size: 11px; max-width: calc(58% - 16px); min-width: 0; padding: 6px 8px; }
   .legend .bar { width: 100%; }
   .probe-legend { font-size: 11px; padding: 4px 8px; line-height: 1.25; max-width: 38%; }
-  #time-readout { top: 46px; max-width: calc(100% - 24px); right: auto; font-size: 12px; }
   .sidebar {
     position: absolute; z-index: 15; left: 0; top: 0; bottom: 0; width: min(92vw, 380px);
     box-shadow: 10px 0 30px #000a;

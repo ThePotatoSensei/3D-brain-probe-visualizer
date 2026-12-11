@@ -1,12 +1,13 @@
 // Browser backend: the website version, with no server of its own.
 //
 // - Session lists come from the DANDI archive API.
-// - Session metadata and behaviour are read from the NWB session file on
-//   DANDI's storage (a few MB) and kept on this device.
-// - Spike times download in the background with several parallel readers
-//   and are stored on this device (Origin Private File System).
-// - LFP is streamed from the probe files in 5-second blocks (kept in memory for
-//   a while), or read from blocks the person downloaded onto this device.
+// - Opening a session reads only its info (probes, channels, units, behaviour,
+//   stimuli: a few MB) from the NWB session file and keeps it on this device.
+// - What else to keep is the person's choice ("What to download"): spike times
+//   (downloaded with several parallel readers into the Origin Private File
+//   System) and LFP blocks for chosen probes, times and channels.
+// - LFP that is not stored is streamed from the files in 5-second blocks (kept
+//   in memory for a while).
 // - Demo sessions and brain meshes are static files on the website.
 //
 // It implements the same calls as the Python server's API (see ../api.js).
@@ -245,8 +246,8 @@ class SpikeStore {
 
 // Downloads spike times in 1M-spike blocks with several NWB readers in parallel.
 class SpikeDownloader {
-  constructor(url, total, onProgress) {
-    this.url = url; this.total = total; this.onProgress = onProgress;
+  constructor(url, total) {
+    this.url = url; this.total = total;
     this.stopped = false; this.workers = [];
   }
   async run() {
@@ -264,8 +265,7 @@ class SpikeDownloader {
         const f64 = await wk.call("spikes", { key: "s", start, stop });
         if (this.stopped) break;
         const f32 = Float32Array.from(f64);
-        const r = await store.call("write", { block, data: f32 }, [f32.buffer]);
-        this.onProgress?.(r.done, status.nBlocks);
+        await store.call("write", { block, data: f32 }, [f32.buffer]);
       }
     }));
     await store.call("flush");
@@ -349,10 +349,13 @@ async function doOpen(ds, sid) {
   // spike times download only when chosen (or when a download had already started before this choice existed)
   const plan = ds === "demo" ? { spikes: true } : getPlan(key);
   let wanted = plan?.spikes;
-  if (wanted == null) { const pr = await spikes.progress(); wanted = pr.complete || pr.fraction > 0 ? true : false; if (wanted) setPlan(key, { spikes: true }); }
+  if (wanted == null) {
+    const pr = await spikes.progress();
+    wanted = !!(pr.complete || pr.fraction > 0);
+    if (wanted) setPlan(key, { spikes: true });
+  }
   spikes.wanted = !!wanted;
   if (wanted) startDownloader();
-  return current;
   return current;
 }
 
@@ -387,7 +390,7 @@ async function downloadDemo(sid, progress) {
   await store.call("flush");
   if (current) {
     if (current.key === `demo/${sid}`) current = null;
-    else { await current.spikes.init(); startDownloader(); }
+    else { await current.spikes.init(); if (current.spikes.wanted) startDownloader(); }
   }
 }
 
@@ -493,9 +496,9 @@ export async function debugState() {
   };
 }
 
-// "2.1 GB session file + 6 LFP files (25.3 GB)": the whole recording, not just the session file
 function fmtMin(sec) { return sec >= 90 ? `${(sec / 60).toFixed(sec >= 600 ? 0 : 1)} min` : `${Math.round(sec)} s`; }
 
+// size of the whole recording on DANDI (session file and any LFP files)
 function sizeText(s, known) {
   const gb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
   const lfp = known?.lfp_bytes ?? s.probeFiles.reduce((t, f) => t + f.size, 0) / Math.max(1, s.nSessionsInFolder);
@@ -546,20 +549,29 @@ export const browserApi = {
   },
 
   async pieces(ds, sid) {
-    const stored = (await storedSessions()).get(`${ds}/${sid}`);
-    const rec = stored ? await loadRecord(ds, sid) : null;
+    const key = `${ds}/${sid}`;
+    // only this session's folder (listing every stored session is slow once a lot of LFP is kept)
+    const files = await store.call("listFiles", { dir: dirOf(ds, sid) }).catch(() => ({}));
+    const rec = Object.keys(files).length || memoryRecords.has(key) ? await loadRecord(ds, sid) : null;
     const out = [{ key: "session", label: "Session info and behaviour (a few MB)", kind: "session", est_bytes: null, cached: !!rec }];
     if (rec) {
-      const st = await store.call("status").catch(() => null);
-      const spikeBytes = stored.files["spikes.f32"] || 0;
-      const done = current?.key === `${ds}/${sid}` && st ? st.done / Math.max(1, st.nBlocks) : null;
+      // how much is stored: the open session knows; otherwise read the small per-block flags file
+      let fraction = 0;
+      if (current?.key === key) fraction = (await current.spikes.progress()).fraction;
+      else if (files["spikes.done"]) {
+        const flags = new Uint8Array((await store.call("getBin", { dir: dirOf(ds, sid), name: "spikes.done" }).catch(() => null)) || new ArrayBuffer(0));
+        fraction = flags.length ? flags.reduce((t, x) => t + (x ? 1 : 0), 0) / flags.length : 0;
+      }
+      const wanted = current?.key === key ? current.spikes.wanted !== false : getPlan(key)?.spikes === true || ds === "demo";
+      const complete = fraction >= 1 || !rec.info.units?.spike_total;
       out.push({
-        key: "spikes", label: "Spike times (downloads in the background)", kind: "spikes",
+        key: "spikes", label: "Spike times", kind: "spikes",
         est_bytes: rec.info.units ? rec.info.units.spike_total * 4 : 0,
-        note: done != null && done < 1 ? `${Math.round(done * 100)}% downloaded` : spikeBytes ? "stored on this device" : "starts when the session opens",
-        cached: done === 1 || (done == null && !!spikeBytes),
+        note: complete ? "stored on this device"
+          : !wanted ? `not downloaded${fraction ? ` (${Math.round(fraction * 100)}% here)` : ""} · choose in “What to download”`
+            : `${Math.round(fraction * 100)}% downloaded`,
+        cached: complete,
       });
-      const files = stored.files || {};
       for (const p of rec.probes) {
         let n = 0, bytes = 0;
         for (const [name, size] of Object.entries(files)) if (name.startsWith(`lfp_${p.id}_b`)) { n++; bytes += size; }
@@ -585,8 +597,6 @@ export const browserApi = {
     const { stop, ...rest } = j;
     return rest;
   },
-
-  async jobs() { return { jobs: [...jobs.values()].map(({ stop, ...rest }) => rest) }; },
 
   async cache() {
     const stored = await storedSessions();
@@ -648,7 +658,6 @@ export const browserApi = {
     return { removed };
   },
 
-  // what can be downloaded for offline LFP: per probe, channels and what is stored already
   // what this session is made of on DANDI and what is on this device, for "What to download"
   async sessionSizes(ds, sid) {
     const cur = await openSession(ds, sid);
@@ -686,6 +695,7 @@ export const browserApi = {
 
   async markPlanSeen(ds, sid) { setPlan(`${ds}/${sid}`, { seen: true }); return { ok: true }; },
 
+  // what can be downloaded for offline LFP: per probe, channels and what is stored already
   async lfpPlan(ds, sid) {
     const cur = await openSession(ds, sid);
     const probes = [];
