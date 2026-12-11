@@ -85,7 +85,7 @@ export class DataLoader {
               unitIds: x.unit_ids, offsets: Array.isArray(x.offsets) ? x.offsets : Array.from(dec(x.offsets)), times: dec(x.times), loading: !!x.loading,
             }])),
             pop: new Map(r.pop.map((x) => [x.area, { t: dec(x.t), y: dec(x.y), n: x.n_units, of: x.of_units, loading: !!x.loading }])),
-            spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete),
+            spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete && r.spikes.wanted !== false),
             running: { t: dec(r.running.t), y: dec(r.running.y) },
             pupil: r.pupil ? { t: dec(r.pupil.t), y: dec(r.pupil.y) } : null,
             stimulus: { starts: dec(r.stimulus.starts), stops: dec(r.stimulus.stops), names: r.stimulus.names, is_change: r.stimulus.is_change },
@@ -181,7 +181,7 @@ export class DataLoader {
         this.activity = {
           key, t0: r.t0, t1: r.t1, bin: r.bin, mode: r.mode, label: r.units_label,
           channel, units, ref: this.ref, unitRef: this.unitRef, missing: r.missing,
-          spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete),
+          spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete && r.spikes.wanted !== false),
         };
         this.onActivity(this.activity);
       })

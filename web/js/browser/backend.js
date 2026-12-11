@@ -230,7 +230,7 @@ class SpikeStore {
     if (!this.total) return { fraction: 1, complete: true, total: 0 };
     const s = await store.call("status");
     const fraction = s ? s.done / s.nBlocks : 0;
-    return { fraction, complete: s && s.done === s.nBlocks, total: this.total, persistent: this.state?.persistent };
+    return { fraction, complete: s && s.done === s.nBlocks, total: this.total, persistent: this.state?.persistent, wanted: this.wanted !== false };
   }
   async bin(units, t0, dt, nBins) {
     if (!this.total) return new Float32Array(units.length * nBins).fill(NaN);
@@ -282,6 +282,11 @@ function openSession(ds, sid) {
   if (!opening.has(key)) opening.set(key, doOpen(ds, sid).finally(() => opening.delete(key)));
   return opening.get(key);
 }
+
+// what the user chose to download for a session: {spikes: true|false}; null = not asked yet
+const planKey = (key) => `plan:${key}`;
+function getPlan(key) { return localGet(planKey(key), null); }
+function setPlan(key, patch) { const p = { ...(getPlan(key) || {}), ...patch, at: Date.now() }; localSet(planKey(key), p); return p; }
 
 function startDownloader() {
   const c = current;
@@ -341,7 +346,13 @@ async function doOpen(ds, sid) {
   };
   const session = new BrowserSession(record, services);
   current = { key, record, session, spikes, lfpWorkers, blocks, viewWorker, downloader: null };
-  startDownloader(); // spike times arrive in the background
+  // spike times download only when chosen (or when a download had already started before this choice existed)
+  const plan = ds === "demo" ? { spikes: true } : getPlan(key);
+  let wanted = plan?.spikes;
+  if (wanted == null) { const pr = await spikes.progress(); wanted = pr.complete || pr.fraction > 0 ? true : false; if (wanted) setPlan(key, { spikes: true }); }
+  spikes.wanted = !!wanted;
+  if (wanted) startDownloader();
+  return current;
   return current;
 }
 
@@ -393,7 +404,8 @@ async function downloadDandi(ds, sid, progress) {
   try {
     await w.call("open", { key: "s", url });
     const info = await w.call("session", { key: "s" });
-    progress({ bytes: await w.call("bytes") });
+    const infoBytes = await w.call("bytes");
+    progress({ bytes: infoBytes });
     const probeIds = new Set(info.channels.probe_ids.map(Number));
     const probes = [];
     for (const f of s.probeFiles) {
@@ -414,7 +426,7 @@ async function downloadDandi(ds, sid, progress) {
     const sub = s.folder.replace(/^sub-/, "");
     const record = {
       dataset: ds, id: sid,
-      label: sessionLabel(s, sub), description: info.description || "", reader: READER_VERSION,
+      label: sessionLabel(s, sub), description: info.description || "", reader: READER_VERSION, infoBytes,
       info, probes, sessionUrl: url, path: s.path, size: s.size,
     };
     // typed arrays -> plain arrays for JSON
@@ -485,13 +497,10 @@ export async function debugState() {
 function fmtMin(sec) { return sec >= 90 ? `${(sec / 60).toFixed(sec >= 600 ? 0 : 1)} min` : `${Math.round(sec)} s`; }
 
 function sizeText(s, known) {
-  const gb = (b) => `${(b / 1e9).toFixed(1)} GB`;
-  if (known?.lfp_bytes != null) return `${gb(s.size)} session file + ${known.n_lfp} LFP files (${gb(known.lfp_bytes)})`;
-  const lfp = s.probeFiles.reduce((t, f) => t + f.size, 0);
-  if (!s.probeFiles.length) return `${gb(s.size)} session file`;
-  if (s.nSessionsInFolder === 1) return `${gb(s.size)} session file + ${s.probeFiles.length} LFP files (${gb(lfp)})`;
-  const n = Math.round(s.probeFiles.length / s.nSessionsInFolder);
-  return `${gb(s.size)} session file + about ${n} LFP files (~${gb(lfp / s.nSessionsInFolder)})`;
+  const gb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
+  const lfp = known?.lfp_bytes ?? s.probeFiles.reduce((t, f) => t + f.size, 0) / Math.max(1, s.nSessionsInFolder);
+  // what is on DANDI; only what you choose gets downloaded
+  return `${gb(s.size + lfp)} on DANDI · you choose what to download`;
 }
 
 // ------------------------------------------------------------------ API
@@ -640,6 +649,43 @@ export const browserApi = {
   },
 
   // what can be downloaded for offline LFP: per probe, channels and what is stored already
+  // what this session is made of on DANDI and what is on this device, for "What to download"
+  async sessionSizes(ds, sid) {
+    const cur = await openSession(ds, sid);
+    const rec = cur.record;
+    const sessionFile = rec.size || 0;
+    const sepFiles = (rec.probes || []).filter((p) => p.url && p.url !== rec.sessionUrl);
+    const probeFiles = sepFiles.reduce((t, p) => t + (p.size || 0), 0);
+    const spikeTotal = rec.info.units?.spike_total || 0;
+    const prog = await cur.spikes.progress();
+    const lfp = [];
+    for (const p of rec.probes || []) {
+      if (!p.url) continue;
+      let info = null;
+      try { const w = cur.viewWorker(p.id); await w.ready; info = await w.call("lfpInfo", { key: "lfp" }); } catch (e) { info = { error: e.message }; }
+      const n = info?.n || 0, nch = info?.nch || 0, fs = info?.fs || 1250;
+      lfp.push({ id: Number(p.id), name: p.name, seconds: n / fs, nch, fs, bytes: p.url !== rec.sessionUrl && p.size ? p.size : n * nch * 2,
+        stored: cur.blocks.storedFor(Number(p.id)), error: info?.error || null });
+    }
+    return {
+      total: sessionFile + probeFiles, sessionFile, probeFiles, infoBytes: rec.infoBytes || null,
+      spikes: { count: spikeTotal, bytes: spikeTotal * 8, fraction: prog.fraction, complete: prog.complete, wanted: prog.wanted, persistent: prog.persistent },
+      lfp, plan: getPlan(cur.key), duration: cur.session.duration,
+    };
+  },
+
+  async setSpikes(ds, sid, on) {
+    const cur = await openSession(ds, sid);
+    setPlan(cur.key, { spikes: !!on });
+    cur.spikes.wanted = !!on;
+    if (on) { if (!cur.downloader || cur.downloader.stopped) startDownloader(); } else { cur.downloader?.stop(); cur.downloader = null; }
+    return { ok: true };
+  },
+
+  async planOf(ds, sid) { return getPlan(`${ds}/${sid}`); },
+
+  async markPlanSeen(ds, sid) { setPlan(`${ds}/${sid}`, { seen: true }); return { ok: true }; },
+
   async lfpPlan(ds, sid) {
     const cur = await openSession(ds, sid);
     const probes = [];

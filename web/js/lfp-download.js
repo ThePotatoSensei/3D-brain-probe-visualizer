@@ -147,7 +147,7 @@ export function lfpDownloadCard(ctx) {
 
   async function render() {
     if (!plan) return;
-    const rows = [h("b", {}, "Keep LFP on this device"),
+    const rows = ctx.embedded ? [] : [h("b", {}, "Keep LFP on this device"),
       h("p", { class: "muted small" }, "Stored LFP shows instantly when you move in time and works offline. Anything not stored is still streamed while you watch.")];
 
     if (job) {
@@ -200,7 +200,7 @@ export function lfpDownloadCard(ctx) {
       radio("channels", "traces", `Only the channels in the traces (${nTrace})`)));
 
     // live estimate
-    const go = h("button", { class: "btn primary lfp-go" }, "Download");
+    const go = h("button", { class: "btn primary lfp-go" }, "Download LFP");
     go.addEventListener("click", start);
     rows.push(estEl, h("div", { class: "row", style: { marginTop: "6px" } }, go));
     el.replaceChildren(...rows);

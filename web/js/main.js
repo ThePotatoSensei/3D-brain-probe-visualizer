@@ -1,4 +1,4 @@
-import { api, ApiError, backendKind, dec } from "./api.js";
+import { api, ApiError, backendKind, dec, supports } from "./api.js";
 import { Brain3D, fromScene } from "./brain3d.js";
 import { cssGradient, PROBE_COLORS } from "./colormaps.js";
 import { DataLoader } from "./data.js";
@@ -9,6 +9,7 @@ import { Sidebar } from "./sidebar.js";
 import { BehaviourView } from "./behaviour.js";
 import { StimulusView } from "./stimulus.js";
 import { partInfo } from "./tasks.js";
+import { showDownloadPlan } from "./download-plan.js";
 import { DEFAULT_SELECTION, DEFAULT_SETTINGS, selectedChannels, storage, store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { PALETTE, TracePanel } from "./traces.js";
@@ -382,7 +383,7 @@ function updateTraceRows() {
     let note = st.rows.lfp && lfpId != null && missing.has(lfpId) ? lfpNote(missing.get(lfpId), probe?.name) : undefined;
     const lb = loader.lfpBuf, [vw0, vw1] = traceWindow();
     if (!note && st.rows.lfp && lfpId != null && loader.traces?.lfpLoading && !(lb && lb.t0 <= vw0 + 1e-6 && lb.t1 >= vw1 - 1e-6)) note = "Loading LFP…";
-    if (!note && sp?.loading) note = `Spike times still downloading (${Math.round((loader.traces?.spikes?.fraction || 0) * 100)}%)`;
+    if (!note && sp?.loading) note = loader.traces?.spikes?.wanted === false ? "Spike times not downloaded (choose in “What to download”)" : `Spike times still downloading (${Math.round((loader.traces?.spikes?.fraction || 0) * 100)}%)`;
     if (!note && st.rows.lfp && lfpId == null && !st.rows.channelSpikes) note = "No LFP recorded on this probe";
     specs.push({
       key: `ch-${id}`, kind: "lfp", channelId: id, lfpId: st.rows.lfp ? lfpId : null, unit: st.rows.lfp && lfpId != null ? "mV" : undefined,
@@ -401,7 +402,7 @@ function updateTraceRows() {
     const n = st.goodOnly ? meta.unit_areas[area].good : meta.unit_areas[area].all;
     const pb = loader.traces?.pop.get(area);
     const sp = loader.traces?.spikes;
-    const note = pb?.loading ? `Waiting for spike times (${Math.round((sp?.fraction || 0) * 100)}% downloaded)`
+    const note = pb?.loading ? (sp?.wanted === false ? "Spike times not downloaded (choose in “What to download”)" : `Waiting for spike times (${Math.round((sp?.fraction || 0) * 100)}% downloaded)`)
       : sp && !sp.complete && pb?.of && pb.n < pb.of ? `${pb.n} of ${pb.of} neurons so far (spikes downloading)` : undefined;
     specs.push({ key: `pop-${area}`, kind: "pop", area, unit: "spikes/s", color: PALETTE[2 + (color++ % 2)], label: `${area} population firing rate (${n} neuron${n === 1 ? "" : "s"})`, note });
   }
@@ -574,8 +575,22 @@ function maybeRefreshOverview(spikes) {
   }).catch(() => {});
 }
 
+// "What to download" for the open session
+function openPlan() {
+  const s = store.get("session");
+  if (!s) return;
+  showDownloadPlan({
+    ds: s.dataset, sid: s.id, meta: s.meta, time: () => store.get("time"),
+    isOutside: (i) => brain.isOutside(i),
+    traceChannels: () => selectedChannels(store.get("selTraces"), s.meta),
+    onChange: () => { requestData(); sidebar._loadPieces?.({ quiet: true }); sidebar.renderSessions?.(); },
+  });
+}
+window.addEventListener("brainviz:plan", openPlan);
+
 function spikesNote(sp) {
   if (!sp || sp.complete) return "";
+  if (sp.wanted === false) return "Spike times not downloaded (choose in “What to download”)";
   return `Spike times downloading: ${Math.round((sp.fraction || 0) * 100)}%${sp.persistent === false ? " (kept for this visit only)" : ""}`;
 }
 
@@ -657,6 +672,10 @@ async function openSession(dataset, id, { keepView = false, retried = false } = 
   renderProbeLegend();
   buildJumpKinds();
   storage.set("last", { dataset, id });
+  // the first time a session opens: ask what to download (nothing large starts before)
+  if (!same && dataset !== "demo" && (await supports("sessionSizes"))) {
+    api.planOf(dataset, id).then((plan) => { if (!plan?.seen && pendingOpen === want) openPlan(); }).catch(() => {});
+  }
   if (!same) {
     try {
       const r = await api.meshes(dataset, Object.keys(meta.areas));

@@ -362,3 +362,32 @@ details.fold.plain { background: transparent; }
   .behav-panel { top: 86px; }
 }
 .view-bar[hidden] { display: none; }
+
+/* ------------------------------------------------------------ "What to download" */
+.modal-back { position: fixed; inset: 0; z-index: 40; background: #05070bb3; display: flex; align-items: flex-start; justify-content: center; padding: 6vh 12px 12px; overflow: auto; }
+.modal { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 20px 60px #000c; width: min(640px, 100%); padding: 16px 18px; }
+.plan-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.plan-title { font-size: 17px; font-weight: 700; }
+.plan-intro { color: #c4cddb; margin: 10px 0 12px; line-height: 1.5; }
+.plan-bar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; gap: 2px; background: var(--bg); }
+.plan-bar .seg { min-width: 4px; }
+.plan-legend { margin: 8px 0 4px; display: flex; flex-direction: column; gap: 4px; }
+.pl-row { display: grid; grid-template-columns: 12px 110px 80px 1fr auto; gap: 8px; align-items: baseline; font-size: 12.5px; }
+.pl-row .dot { width: 10px; height: 10px; border-radius: 3px; align-self: center; }
+.pl-row .pl-name { font-weight: 600; }
+.pl-row .pl-size { font-family: var(--mono); color: var(--text); }
+.pl-row .pl-note { color: var(--muted); font-size: 11.5px; }
+.plan-status { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.plan-status.ok { color: #7bd389; }
+.plan-status.busy { color: var(--accent); }
+.plan-section { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.plan-h { font-weight: 700; font-size: 14px; }
+.plan-section .lfp-dl { background: transparent; border: 0; padding: 0; margin: 0; }
+.plan-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.plan-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.plan-line { font-size: 11.5px; color: var(--muted); }
+@media (max-width: 700px) {
+  .modal-back { padding: 8px; }
+  .pl-row { grid-template-columns: 12px 1fr auto; }
+  .pl-row .pl-note { grid-column: 2 / -1; }
+}

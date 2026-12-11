@@ -6,6 +6,7 @@ import { lfpDownloadCard } from "./lfp-download.js";
 import { downloadState, fetchPiece } from "./downloads.js";
 import { DEFAULT_SELECTION, describeSelection, selectedChannels, store } from "./store.js";
 import { partInfo, projectOf, taskInfo } from "./tasks.js";
+import { planSummary } from "./download-plan.js";
 import { $, $$, fmtBytes, fmtNum, fmtTime, h, toast } from "./util.js";
 
 // a foldable section that remembers whether it was open
@@ -172,9 +173,13 @@ export class Sidebar {
     },
     h("span", { class: "pt" }, `${fmtTime(p.start).replace(/\.\d+$/, "")}`),
     h("span", {}, h("div", { class: "pn" }, p.name.replaceAll("_", " ") + (p.n > 1 ? ` ×${p.n}` : "")), ((t) => (t ? h("div", { class: "pd" }, t) : ""))(explain(p.name))))));
+    const planLine = h("span", { class: "plan-line" }, this._plan?.key === `${dsKey}/${sid}` ? this._plan.text : "");
+    const planBtn = dsKey === "demo" ? "" : h("div", { class: "plan-row" },
+      h("button", { class: "btn primary small", onclick: () => window.dispatchEvent(new Event("brainviz:plan")) }, "What to download…"), planLine);
     const card = h("div", { class: "open-card" },
       h("div", { class: "oc-title" }, m.label),
       h("div", { class: "oc-sub" }, sub),
+      planBtn,
       m.description && m.description !== m.label && !/^data and metadata for an ecephys session$/i.test(m.description) ? h("div", { class: "oc-sub" }, m.description) : "",
       task ? fold("task", "What the mouse does", [h("div", { class: "task-title" }, task.title), h("p", { class: "task-text" }, task.text)], { open: true, note: task.title.length < 30 ? task.title : "" }) : "",
       parts.length ? fold("parts", "Parts of this session", partsEl, { open: true, note: `${parts.length}` }) : "",
@@ -184,8 +189,22 @@ export class Sidebar {
     if (failed) { const f = card.querySelector("details.fold:last-of-type"); if (f) f.open = true; }
     el.replaceChildren(card);
     this._markPart();
-    const lfpHolder = card.querySelector(".files-body");
-    if (lfpHolder) this._appendLfpCard(lfpHolder, dsKey, sid);
+    if (dsKey !== "demo") this._refreshPlan(dsKey, sid);
+  }
+
+  // one-line summary of what is downloaded (refreshed at most every 3 s)
+  async _refreshPlan(dsKey, sid) {
+    const key = `${dsKey}/${sid}`;
+    if (this._plan?.key === key && Date.now() - this._plan.at < 3000) return;
+    if (this._planBusy) return;
+    if (!(await supports("sessionSizes"))) return;
+    this._planBusy = true;
+    try {
+      const sz = await api.sessionSizes(dsKey, sid);
+      this._plan = { key, at: Date.now(), text: planSummary(sz) };
+      const el = document.querySelector("#session-detail .plan-line");
+      if (el) el.textContent = this._plan.text;
+    } catch { /* not open */ } finally { this._planBusy = false; }
   }
 
   _filesNote() {
