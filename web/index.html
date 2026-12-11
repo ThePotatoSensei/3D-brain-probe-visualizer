@@ -6,18 +6,20 @@
   <title>Brain Probe Visualizer</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%234cc2ff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="vendor/uplot/uPlot.min.css">
+  <link rel="stylesheet" href="vendor/dockview/dockview.css">
   <link rel="stylesheet" href="css/app.css">
   <script type="importmap">
     {
       "imports": {
         "three": "./vendor/three/three.module.js",
         "three/addons/": "./vendor/three/addons/",
-        "uplot": "./vendor/uplot/uPlot.esm.js"
+        "uplot": "./vendor/uplot/uPlot.esm.js",
+        "dockview-core": "./vendor/dockview/dockview-core.min.mjs"
       }
     }
   </script>
 </head>
-<body>
+<body class="no-session">
   <header class="topbar">
     <button class="btn icon ghost" id="btn-sidebar" title="Show / hide the side panel" aria-label="Show or hide the side panel" aria-expanded="true">&#9776;</button>
     <div class="brand">
@@ -30,6 +32,10 @@
     </label>
     <div class="session-title" id="session-title"><span class="st-main">No session open</span></div>
     <div class="top-actions">
+      <div class="menu-wrap">
+        <button class="btn ghost" id="btn-windows" aria-haspopup="menu" aria-expanded="false" title="Show, hide and arrange the windows">Windows &#9662;</button>
+        <div class="menu windows-menu" id="windows-menu" role="menu" hidden></div>
+      </div>
       <div class="menu-wrap">
         <button class="btn ghost" id="btn-presets" aria-haspopup="menu" aria-expanded="false" title="Save or load a view (camera, channels, settings) as a file">Presets &#9662;</button>
         <div class="menu" id="presets-menu" role="menu" hidden>
@@ -61,7 +67,11 @@
       </div>
     </aside>
 
-    <main class="views">
+    <main class="dock" id="dock" aria-label="Windows"></main>
+  </div>
+
+  <!-- the windows' contents; moved into the dock at start -->
+  <div id="dock-parts" hidden>
       <section class="view3d" id="view3d">
         <div class="overlay top-left view-bar" role="group" aria-label="Camera">
           <span class="bar-label">View</span>
@@ -83,14 +93,6 @@
         <div class="overlay bottom-right probe-legend" id="probe-legend"></div>
         <div class="tooltip" id="tooltip" hidden></div>
         <div class="pick-menu" id="pick-menu" hidden></div>
-        <div class="float-panel stim-panel" id="stim-panel" hidden>
-          <div class="fp-head" title="Drag to move"><span>Stimulus</span><button class="fp-close" data-setting="showStimulus" title="Hide">&#10005;</button></div>
-          <div class="fp-body" id="stim-body"></div>
-        </div>
-        <div class="float-panel behav-panel" id="behav-panel" hidden>
-          <div class="fp-head" title="Drag to move"><span>Behaviour</span><button class="fp-close" data-setting="showBehaviour" title="Hide">&#10005;</button></div>
-          <div class="fp-body" id="behav-body"></div>
-        </div>
         <div class="loading-card" id="loading" hidden></div>
         <div class="empty-state" id="empty3d">
           <h2>Pick a session to start</h2>
@@ -99,22 +101,15 @@
             dataset works offline.</p>
         </div>
       </section>
-      <div class="splitter" id="splitter" title="Drag to resize"></div>
       <section class="traces" id="traces">
         <div class="traces-head">
-          <span>Traces</span>
-          <span class="row" style="gap:8px">
-            <button class="btn small ghost" id="btn-spectro" title="Show the frequencies of each LFP channel over time (finds ripples too)">Spectrogram</button>
-            <button class="btn small ghost" id="btn-traces-pos" title="Put the traces under the 3D view or to its right">Move below</button></span>
+          <button class="btn small ghost" id="btn-spectro" title="Show the frequencies of each LFP channel over time (finds ripples too)">Spectrogram</button>
         </div>
         <canvas class="trace-ruler" id="trace-ruler" hidden></canvas>
         <div class="trace-rows" id="trace-rows"></div>
       </section>
-    </main>
-  </div>
 
-  <footer class="timeline-bar">
-    <div class="footer-handle" id="footer-handle" title="Drag to make the timeline taller or shorter (double-click: back to normal)"></div>
+  <footer class="timeline-bar" id="timeline-part">
     <div class="transport">
       <button class="btn icon" id="btn-prev" title="Previous event">&#9664;&#9664;</button>
       <button class="btn icon primary" id="btn-play" title="Play / pause (space)">&#9654;</button>
@@ -141,6 +136,9 @@
     </div>
     <div class="timeline-wrap"><canvas id="timeline" aria-label="Session timeline: click or drag to move, scroll to zoom"></canvas></div>
   </footer>
+  <div class="side-window" id="stim-body"></div>
+  <div class="side-window" id="behav-body"></div>
+  </div>
 
   <aside class="settings" id="settings" hidden>
     <div class="settings-head">

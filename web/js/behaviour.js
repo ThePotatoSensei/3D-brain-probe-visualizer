@@ -29,11 +29,33 @@ export class BehaviourView {
     this.caption = h("div", { class: "cap" });
     el.replaceChildren(this.canvas, this.caption);
     this.ctx = this.canvas.getContext("2d");
-    this.ctx.scale(2, 2);
+    this.last = null;
+    // the drawing keeps its proportions and fills the window it is in
+    new ResizeObserver(() => { if (this.last) this.draw(...this.last); }).observe(el);
+  }
+
+  // a message instead of the drawing (no session, no data)
+  setNote(text) {
+    this.canvas.hidden = !!text;
+    if (text) { this.caption.textContent = text; this.last = null; }
+  }
+
+  _fit() {
+    const dpr = window.devicePixelRatio || 1;
+    const aw = Math.max(60, this.el.clientWidth - 8), ah = Math.max(34, this.el.clientHeight - this.caption.offsetHeight - 10);
+    const k = Math.min(aw / W, ah / H);
+    const cw = Math.round(W * k), ch = Math.round(H * k);
+    if (this.canvas.width !== Math.round(cw * dpr) || this.canvas.height !== Math.round(ch * dpr)) {
+      this.canvas.width = Math.round(cw * dpr); this.canvas.height = Math.round(ch * dpr);
+      this.canvas.style.width = `${cw}px`; this.canvas.style.height = `${ch}px`;
+    }
+    this.ctx.setTransform(k * dpr, 0, 0, k * dpr, 0, 0);
   }
 
   // buf: the loader's trace buffer; range: [small, large] pupil of the session; runMax: running threshold
   draw(t, buf, range, runMax, runRange = null) {
+    this.last = [t, buf, range, runMax, runRange];
+    if (this.el.clientWidth) this._fit();
     const ctx = this.ctx;
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = "#0b0e14"; ctx.fillRect(0, 0, W, H);

@@ -5,7 +5,7 @@
 import { h } from "./util.js";
 import { EXAMPLES } from "./python/examples.js";
 
-const HISTORY_KEY = "brainviz:pyhistory", DRAFT_KEY = "brainviz:pydraft", BOX_KEY = "brainviz:pybox";
+const HISTORY_KEY = "brainviz:pyhistory", DRAFT_KEY = "brainviz:pydraft";
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
 
@@ -18,8 +18,8 @@ const WELCOME = "Python runs here in the browser, with the open session ready to
 
 export class PythonPanel {
   // api: the page's data API; context(): {key, dataset, id, time, window}; onViewer(msg)
-  constructor({ api, context, onViewer, onClose }) {
-    this.api = api; this.context = context; this.onViewer = onViewer; this.onClose = onClose;
+  constructor({ api, context, onViewer }) {
+    this.api = api; this.context = context; this.onViewer = onViewer;
     this.worker = null; this.ready = false; this.runs = new Map(); this.nextId = 1;
     this.history = load(HISTORY_KEY, []); this.hpos = this.history.length;
     this.figures = [];
@@ -32,40 +32,45 @@ export class PythonPanel {
       ...EXAMPLES.map((ex) => h("button", { onclick: () => { this.exMenu.hidden = true; this.runExample(ex); } },
         h("b", {}, ex.title), h("span", {}, ex.note))));
     this.btnEx = h("button", { class: "btn small ghost", title: "Ready-made analyses",
-      onclick: (e) => { e.stopPropagation(); this.exMenu.hidden = !this.exMenu.hidden; } }, "Examples ▾");
+      onclick: (e) => {
+        e.stopPropagation();
+        this.exMenu.hidden = !this.exMenu.hidden;
+        if (this.exMenu.hidden) return;
+        // placed on the page, so a short window does not cut it off
+        const r = e.currentTarget.getBoundingClientRect();
+        const below = window.innerHeight - r.bottom - 8, above = r.top - 8;
+        const up = below < 260 && above > below;
+        Object.assign(this.exMenu.style, {
+          right: `${Math.max(8, window.innerWidth - r.right)}px`,
+          top: up ? "auto" : `${r.bottom + 4}px`, bottom: up ? `${window.innerHeight - r.top + 4}px` : "auto",
+          maxHeight: `${Math.max(160, up ? above : below)}px`,
+        });
+      } }, "Examples ▾");
     this.btnStop = h("button", { class: "btn small ghost", title: "Stop Python and start it again (variables are cleared)", onclick: () => this.restart() }, "Restart");
     const btnClear = h("button", { class: "btn small ghost", title: "Clear the output", onclick: () => { this.log.replaceChildren(); this._freeFigures(); } }, "Clear");
-    const btnClose = h("button", { class: "fp-close", title: "Hide (Python keeps its variables)", onclick: () => this.onClose() }, "✕");
-    this.head = h("div", { class: "py-head", title: "Drag to move" }, h("b", {}, "Python"), this.status,
-      h("span", { class: "py-tools" }, h("span", { class: "py-exwrap" }, this.btnEx, this.exMenu), btnClear, this.btnStop, btnClose));
+    this.head = h("div", { class: "py-head" }, this.status,
+      h("span", { class: "py-tools" }, h("span", { class: "py-exwrap" }, this.btnEx, this.exMenu), btnClear, this.btnStop));
     this.log = h("div", { class: "py-log", role: "log", "aria-live": "polite" });
     this.input = h("textarea", { class: "py-input", rows: 3, spellcheck: "false", autocomplete: "off", autocapitalize: "off",
       placeholder: "Python code — Shift+Enter to run", "aria-label": "Python code" });
     this.input.value = load(DRAFT_KEY, "");
     this.btnRun = h("button", { class: "btn small primary", title: "Run (Shift+Enter)", onclick: () => this.submit() }, "Run ▶");
-    this.el = h("div", { class: "py-panel", id: "py-panel", hidden: true, role: "dialog", "aria-label": "Python" },
+    this.el = h("div", { class: "py-panel", id: "py-panel", "aria-label": "Python" },
       this.head, this.log,
       h("div", { class: "py-edit" }, this.input, h("div", { class: "py-side" }, this.btnRun, h("span", { class: "py-hint" }, "↑↓ history"))));
-    document.body.append(this.el);
     document.addEventListener("click", (e) => { if (!this.exMenu.hidden && !e.target.closest(".py-exwrap")) this.exMenu.hidden = true; });
     this.input.addEventListener("keydown", (e) => this._key(e));
     this.input.addEventListener("input", () => { save(DRAFT_KEY, this.input.value); this._grow(); });
-    this._drag();
-    new ResizeObserver(() => { if (!this.el.hidden) this._saveBox(); }).observe(this.el);
     this._note(WELCOME, "py-note");
+    this._setStatus("Python starts when you run something (about 25 MB the first time)");
   }
 
-  get open() { return !this.el.hidden; }
-
-  show() {
-    this.el.hidden = false;
-    this._place();
+  // start Python now (it also starts by itself at the first cell)
+  start() {
     this._boot();
     this._grow();
     this.input.focus();
   }
-
-  hide() { this.el.hidden = true; }
 
   // ------------------------------------------------------------------ worker
   _boot() {
@@ -256,41 +261,6 @@ export class PythonPanel {
       this._grow();
       ta.selectionStart = ta.selectionEnd = ta.value.length;
     }
-  }
-
-  // ------------------------------------------------------------------ moving and sizing
-  _place() {
-    if (window.innerWidth < 700) { this.el.style.cssText = ""; return; } // docked at the bottom on phones
-    const b = load(BOX_KEY, null);
-    const W = window.innerWidth, H = window.innerHeight;
-    const w = Math.min(W - 16, b?.w || Math.min(620, W * 0.5)), hh = Math.min(H - 16, b?.h || Math.min(520, H * 0.65));
-    const x = Math.min(W - w - 8, Math.max(8, b?.x ?? W - w - 16)), y = Math.min(H - hh - 8, Math.max(8, b?.y ?? 104));
-    Object.assign(this.el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${hh}px` });
-  }
-
-  _saveBox() {
-    if (window.innerWidth < 700) return;
-    const r = this.el.getBoundingClientRect();
-    if (r.width && r.height) save(BOX_KEY, { x: r.left, y: r.top, w: r.width, h: r.height });
-  }
-
-  _drag() {
-    let d = null;
-    this.head.addEventListener("pointerdown", (e) => {
-      if (e.target.closest("button, .py-menu") || window.innerWidth < 700) return;
-      const r = this.el.getBoundingClientRect();
-      d = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-      this.head.setPointerCapture(e.pointerId);
-    });
-    this.head.addEventListener("pointermove", (e) => {
-      if (!d) return;
-      const r = this.el.getBoundingClientRect();
-      const x = Math.min(window.innerWidth - 60, Math.max(-r.width + 80, e.clientX - d.dx));
-      const y = Math.min(window.innerHeight - 30, Math.max(0, e.clientY - d.dy));
-      this.el.style.left = `${x}px`; this.el.style.top = `${y}px`;
-    });
-    this.head.addEventListener("pointerup", () => { if (d) this._saveBox(); d = null; });
-    window.addEventListener("resize", () => { if (this.open) this._place(); });
   }
 }
 

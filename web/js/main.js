@@ -2,6 +2,7 @@ import { api, ApiError, backendKind, dec, supports } from "./api.js";
 import { Brain3D, fromScene } from "./brain3d.js";
 import { cssGradient, PROBE_COLORS } from "./colormaps.js";
 import { DataLoader } from "./data.js";
+import { Dock } from "./dock.js";
 import { downloadState, fetchPiece } from "./downloads.js";
 import { SettingsPanel } from "./settings.js";
 import { countVisit, track } from "./analytics.js";
@@ -17,6 +18,7 @@ import { $, debounce, downloadJSON, fmtBytes, fmtNum, fmtTime, h, toast } from "
 
 // ------------------------------------------------------------------ views
 const tooltip = $("#tooltip");
+document.body.append(tooltip, $("#pick-menu")); // above all windows, floating ones too
 const brain = new Brain3D($("#view3d"), {
   onPick: (hit, e) => showPickMenu(hit, e),
   onHover: (hit, e) => showTooltip(hit, e),
@@ -200,8 +202,9 @@ function showPickMenu(hit, e) {
   const r = $("#view3d").getBoundingClientRect();
   const w = Math.min(300, r.width - 16);
   menu.style.width = `${w}px`;
-  menu.style.left = `${Math.max(8, Math.min(r.width - w - 8, e.clientX - r.left + 10))}px`;
-  menu.style.top = `${Math.max(8, Math.min(r.height - 150, e.clientY - r.top + 10))}px`;
+  // page coordinates (the menu sits above every window, floating ones included)
+  menu.style.left = `${r.left + Math.max(8, Math.min(r.width - w - 8, e.clientX - r.left + 10))}px`;
+  menu.style.top = `${r.top + Math.max(8, Math.min(r.height - 150, e.clientY - r.top + 10))}px`;
 }
 
 function showTooltip(hit, e) {
@@ -232,10 +235,9 @@ function showTooltip(hit, e) {
     ];
   }
   tooltip.replaceChildren(...lines.filter(Boolean).flatMap((x, j) => (j ? [h("br"), x] : [x])));
-  const r = $("#view3d").getBoundingClientRect();
-  tooltip.style.left = `${e.clientX - r.left + 14}px`;
-  tooltip.style.top = `${e.clientY - r.top + 14}px`;
   tooltip.hidden = false;
+  tooltip.style.left = `${Math.min(window.innerWidth - tooltip.offsetWidth - 8, e.clientX + 14)}px`;
+  tooltip.style.top = `${e.clientY + 14}px`;
 }
 
 // ------------------------------------------------------------------ trace rows
@@ -793,6 +795,7 @@ function savePreset() {
     linkSelection: store.get("linkSelection"), editTarget: store.get("editTarget"),
     bookmarks: store.get("bookmarks"),
     camera: brain.cameraState(),
+    layout: dock.api.toJSON(), // the windows' arrangement
   };
   downloadJSON(preset, `brainviz-preset${s ? `-${s.dataset}-${s.id}` : ""}.json`);
 }
@@ -802,8 +805,12 @@ async function loadPreset(file) {
   let p;
   try { p = JSON.parse(await file.text()); } catch { toast("That file is not valid JSON", "error"); return; }
   if (p.kind !== "brainviz-preset") { toast("That file is not a brainviz preset", "error"); return; }
+  if (p.layout && !dock.load(p.layout)) toast("The windows' arrangement in that file could not be used", "error");
+  syncShowButtons();
   const settings = { ...structuredClone(DEFAULT_SETTINGS), ...(p.settings || {}) };
   settings.rows = { ...DEFAULT_SETTINGS.rows, ...(p.settings?.rows || {}) };
+  // with an arrangement, its windows decide; older presets open them from their settings
+  if (p.layout) for (const [id, w] of Object.entries(WINDOWS)) if (w.setting) settings[w.setting] = dock.has(id);
   store.set({ settings });
   if (p.session) {
     const cur = store.get("session");
@@ -1041,39 +1048,6 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "[") jump(-1);
 });
 
-// traces to the right of the 3D view or under it; the splitter resizes either way
-{
-  const split = $("#splitter"), views = document.querySelector(".views");
-  const btn = $("#btn-traces-pos");
-  const setPos = (pos) => {
-    document.body.classList.toggle("traces-below", pos === "below");
-    document.body.classList.toggle("traces-right", pos === "right");
-    btn.textContent = pos === "below" ? "Move right" : "Move below";
-    storage.set("tracesPos", pos);
-  };
-  setPos(storage.get("tracesPos", window.innerWidth > 1100 ? "right" : "below"));
-  btn.addEventListener("click", () => { track("traces-moved", "Moved the traces panel"); setPos(document.body.classList.contains("traces-below") ? "right" : "below"); });
-  for (const [k, v] of Object.entries(storage.get("tracesSize", {}))) document.documentElement.style.setProperty(k, v);
-  let drag = false;
-  split.addEventListener("pointerdown", (e) => { drag = true; split.setPointerCapture(e.pointerId); });
-  split.addEventListener("pointerup", () => {
-    drag = false;
-    const st = document.documentElement.style;
-    storage.set("tracesSize", { "--traces-w": st.getPropertyValue("--traces-w") || "42%", "--traces-h": st.getPropertyValue("--traces-h") || "40%" });
-  });
-  split.addEventListener("pointermove", (e) => {
-    if (!drag) return;
-    const r = views.getBoundingClientRect();
-    if (document.body.classList.contains("traces-below")) {
-      const frac = Math.min(0.85, Math.max(0.15, (r.bottom - e.clientY) / r.height));
-      document.documentElement.style.setProperty("--traces-h", `${(frac * 100).toFixed(1)}%`);
-    } else {
-      const frac = Math.min(0.8, Math.max(0.2, (r.right - e.clientX) / r.width));
-      document.documentElement.style.setProperty("--traces-w", `${(frac * 100).toFixed(1)}%`);
-    }
-  });
-}
-
 // quick switch for the spectrogram rows
 {
   const b = $("#btn-spectro");
@@ -1085,94 +1059,175 @@ document.addEventListener("keydown", (e) => {
   store.on(["settings"], sync); sync();
 }
 
-// ------------------------------------------------------------------ stimulus screen
+// ------------------------------------------------------------------ windows (dock)
 const stimView = new StimulusView($("#stim-body"));
 const behavView = new BehaviourView($("#behav-body"));
 
-// Floating windows over the 3D view: drag by the title, ✕ to hide. The place is
-// remembered as a fraction of the free space, so it survives resizing.
-function floatPanel(panel, key) {
-  const host = $("#view3d"), head = panel.querySelector(".fp-head");
-  const place = (fx, fy) => {
-    const fw = Math.max(0, host.clientWidth - panel.offsetWidth), fh = Math.max(0, host.clientHeight - panel.offsetHeight);
-    panel.style.left = `${Math.round(fx * fw)}px`; panel.style.top = `${Math.round(fy * fh)}px`; panel.style.right = "auto";
-  };
-  const saved = () => storage.get(`panel:${key}`, null);
-  const apply = () => { const p = saved(); if (p && !panel.hidden) place(p.x, p.y); };
-  let drag = null;
-  head.addEventListener("pointerdown", (e) => {
-    if (e.target.closest(".fp-close")) return;
-    const r = panel.getBoundingClientRect(), hr = host.getBoundingClientRect();
-    drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, hr };
-    head.setPointerCapture(e.pointerId);
-  });
-  head.addEventListener("pointermove", (e) => {
-    if (!drag) return;
-    const fw = Math.max(1, host.clientWidth - panel.offsetWidth), fh = Math.max(1, host.clientHeight - panel.offsetHeight);
-    const x = Math.min(fw, Math.max(0, e.clientX - drag.hr.left - drag.dx)), y = Math.min(fh, Math.max(0, e.clientY - drag.hr.top - drag.dy));
-    place(x / fw, y / fh);
-    drag.last = { x: x / fw, y: y / fh };
-  });
-  head.addEventListener("pointerup", () => { if (drag?.last) storage.set(`panel:${key}`, drag.last); drag = null; });
-  head.addEventListener("dblclick", () => { storage.set(`panel:${key}`, null); panel.style.left = panel.style.top = panel.style.right = ""; });
-  panel.querySelector(".fp-close").addEventListener("click", (e) => store.setting(e.currentTarget.dataset.setting, false));
-  new ResizeObserver(apply).observe(host);
-  return apply;
+// Python (Pyodide) with the open session's data; the code loads when its window first shows
+let python = null;
+const pyHost = h("div", { class: "py-host" });
+function pythonContent() {
+  if (!python && !pyHost.dataset.loading) {
+    pyHost.dataset.loading = "1";
+    pyHost.append(h("div", { class: "muted", style: { padding: "10px" } }, "Loading the Python window…"));
+    import("./python-panel.js").then(({ PythonPanel }) => {
+      python = new PythonPanel({
+        api,
+        context: () => {
+          const s = store.get("session");
+          return s ? { key: `${s.dataset}/${s.id}`, dataset: s.dataset, id: s.id, time: store.get("time"), window: traceWindow() } : {};
+        },
+        onViewer: (m) => pythonViewer(m),
+      });
+      pyHost.replaceChildren(python.el);
+      if (pyHost.dataset.start) python.start();
+    }).catch((e) => pyHost.replaceChildren(h("div", { class: "notice error" }, `The Python window did not load: ${e.message}`)));
+  }
+  return pyHost;
 }
-const placeStim = floatPanel($("#stim-panel"), "stimulus");
-const placeBehav = floatPanel($("#behav-panel"), "behaviour");
+function pythonViewer(m) {
+  const s = store.get("session");
+  if (!s) return;
+  if (m.op === "goto") seek(m.t, { pause: true });
+  else if (m.op === "bookmark") {
+    const t = Math.min(duration(), Math.max(0, +m.t));
+    store.set({ bookmarks: [...store.get("bookmarks"), { id: Math.random().toString(36).slice(2, 9), t, label: m.label || "" }] });
+  } else if (m.op === "select") {
+    let sel = { ...DEFAULT_SELECTION };
+    if (m.mode === "area") {
+      if (!s.meta.channels.areas.includes(m.area)) throw new Error(`No channel in area ${m.area} in this session`);
+      sel = { ...sel, mode: "area", area: m.area };
+    } else if (m.mode === "probe") {
+      const p = s.meta.probes.find((x) => x.name === m.probe || String(x.id) === m.probe);
+      if (!p) throw new Error(`No probe named ${m.probe}`);
+      sel = { ...sel, mode: "probe", probe: p.id };
+    }
+    store.set({ sel3d: sel, selTraces: { ...sel } });
+  }
+}
 
-// smaller windows when the 3D view is short, so they do not cover the colour scale
-new ResizeObserver(() => {
-  for (const p of document.querySelectorAll(".float-panel")) p.classList.toggle("compact", $("#view3d").clientHeight < 420);
-}).observe($("#view3d"));
+// the elements are kept here: once a window is closed they are no longer in the page
+const PARTS = Object.fromEntries(["view3d", "traces", "timeline-part", "stim-body", "behav-body"].map((id) => [id, $(`#${id}`)]));
+const WINDOWS = {
+  view3d: { title: "3D view", element: () => PARTS.view3d },
+  traces: { title: "Traces", element: () => PARTS.traces },
+  timeline: { title: "Timeline", element: () => PARTS["timeline-part"] },
+  stimulus: {
+    title: "Stimulus", setting: "showStimulus", element: () => PARTS["stim-body"], onShow: () => { stimView.last = null; updateStimulus(); },
+    float: (b) => (b.w < 520 ? { x: b.x + 6, y: b.y + 70, width: 150, height: 130 } : { x: b.x + 10, y: b.y + 80, width: 220, height: 190 }),
+  },
+  behaviour: {
+    title: "Behaviour", setting: "showBehaviour", element: () => PARTS["behav-body"], onShow: () => updateBehaviour(),
+    float: (b) => (b.w < 520 ? { x: b.x + b.w - 166, y: b.y + 70, width: 160, height: 130 } : { x: b.x + Math.max(10, b.w - 250), y: b.y + 80, width: 240, height: 190 }),
+  },
+  python: {
+    title: "Python", element: pythonContent,
+    // under the traces on wide screens, so the traces stay in view; floating otherwise
+    place: (grid) => {
+      const t = window.innerWidth >= 700 && grid("traces");
+      return t ? { position: { referencePanel: t, direction: "below" }, initialHeight: Math.round(t.group.element.clientHeight * 0.55) } : null;
+    },
+    float: (b) => {
+      const W = window.innerWidth;
+      if (W < 700) return { x: 0, y: Math.round(b.h * 0.35), width: b.w, height: Math.round(b.h * 0.65) };
+      const w = Math.min(620, b.w * 0.6), hh = Math.min(520, b.h * 0.8);
+      return { x: b.x + b.w - w - 12, y: b.y + 80, width: w, height: hh };
+    },
+  },
+};
+const dock = new Dock($("#dock"), WINDOWS, {
+  parking: $("#dock-parts"),
+  onOpen: (id) => { syncWindowSettings(); if (id === "python") track("python", "Opened the Python window"); },
+  onClose: () => syncWindowSettings(),
+});
+{
+  const st = { ...DEFAULT_SETTINGS, ...(storage.get("settings") || {}) };
+  dock.restore(Object.entries(WINDOWS).filter(([, w]) => w.setting && st[w.setting]).map(([id]) => id));
+}
+// the Stimulus / Behaviour settings follow their windows (and presets can open them)
+function syncWindowSettings() {
+  for (const [id, w] of Object.entries(WINDOWS)) {
+    if (w.setting && !!store.get("settings")[w.setting] !== dock.has(id)) store.setting(w.setting, dock.has(id));
+  }
+  syncShowButtons();
+}
+function syncShowButtons() {
+  $("#btn-stim").classList.toggle("active", dock.has("stimulus"));
+  $("#btn-behav").classList.toggle("active", dock.has("behaviour"));
+  $("#btn-python").classList.toggle("active", dock.has("python"));
+}
+store.on(["settings"], () => {
+  const st = store.get("settings");
+  for (const [id, w] of Object.entries(WINDOWS)) if (w.setting && !!st[w.setting] !== dock.has(id)) dock.toggle(id, !!st[w.setting]);
+});
+
+$("#btn-stim").addEventListener("click", () => {
+  if (!dock.has("stimulus")) track("stimulus-screen", "Turned on the stimulus screen");
+  dock.toggle("stimulus");
+});
+$("#btn-behav").addEventListener("click", () => {
+  if (!dock.has("behaviour")) track("behaviour-window", "Turned on the behaviour window");
+  dock.toggle("behaviour");
+});
+$("#btn-python").addEventListener("click", () => {
+  const on = !dock.has("python");
+  if (on) pyHost.dataset.start = "1";
+  dock.toggle("python", on);
+  if (on) python?.start();
+});
+syncShowButtons();
+const pyOk = supports("pyData");
+pyOk.then((ok) => { $("#btn-python").hidden = !ok; if (!ok && dock.has("python")) dock.close("python"); });
+
+// Windows menu: which windows are open, and the standard arrangements
+{
+  const btn = $("#btn-windows"), menu = $("#windows-menu");
+  const close = () => { menu.hidden = true; btn.setAttribute("aria-expanded", "false"); };
+  const build = async () => {
+    const ok = await pyOk;
+    const items = Object.entries(WINDOWS).filter(([id]) => id !== "python" || ok).map(([id, w]) =>
+      h("button", { class: "menu-item check", role: "menuitemcheckbox", "aria-checked": String(dock.has(id)),
+        onclick: () => {
+          if (id === "python" && !dock.has(id)) pyHost.dataset.start = "1";
+          dock.toggle(id); if (id === "python") python?.start(); close();
+        } },
+      h("span", { class: "tick" }, dock.has(id) ? "✓" : ""), w.title));
+    menu.replaceChildren(...items, h("div", { class: "menu-sep" }),
+      h("button", { class: "menu-item", role: "menuitem", onclick: () => { dock.reset("side"); close(); } }, "Arrange: traces beside the 3D view"),
+      h("button", { class: "menu-item", role: "menuitem", onclick: () => { dock.reset("below"); close(); } }, "Arrange: traces below the 3D view"),
+      h("div", { class: "menu-note" }, "Drag a window's tab onto another window to put them side by side, above each other or together as tabs. ⧉ floats a window, ⛶ makes it fill the page, splitters resize."));
+  };
+  btn.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    if (!menu.hidden) { close(); return; }
+    await build();
+    const r = btn.getBoundingClientRect();
+    menu.style.top = `${r.bottom + 4}px`;
+    menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+    menu.hidden = false; btn.setAttribute("aria-expanded", "true");
+  });
+  document.addEventListener("click", (e) => { if (!menu.contains(e.target)) close(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+}
 
 // ------------------------------------------------------------------ behaviour window
 function updateBehaviour() {
   const s = store.get("session"), st = store.get("settings");
+  if (!dock.has("behaviour")) return;
   const has = !!s && (s.meta.has_pupil || (loader.traces?.running?.t?.length ?? 0) > 0);
-  $("#btn-behav").classList.toggle("active", !!st.showBehaviour);
-  $("#btn-behav").hidden = !s;
-  const show = !!(st.showBehaviour && has);
-  const was = $("#behav-panel").hidden;
-  $("#behav-panel").hidden = !show;
-  if (show && was) placeBehav();
-  if (show) behavView.draw(store.get("time"), loader.traces, s.meta.pupil_range, st.runThreshold, s.meta.running_range);
+  behavView.setNote(!s ? "Open a session to see the mouse's pupil, running and licks." : has ? "" : "This session has no pupil or running data.");
+  if (has) behavView.draw(store.get("time"), loader.traces, s.meta.pupil_range, st.runThreshold, s.meta.running_range);
 }
-$("#btn-behav").addEventListener("click", () => {
-  if (!store.get("settings").showBehaviour) track("behaviour-window", "Turned on the behaviour window");
-  store.setting("showBehaviour", !store.get("settings").showBehaviour);
-});
 store.on(["time", "session", "settings"], updateBehaviour);
 
-// the timeline bar: drag its top edge to make it taller or shorter
-{
-  const handle = $("#footer-handle");
-  const setH = (px) => document.documentElement.style.setProperty("--footer-h", `${Math.round(px)}px`);
-  const saved = storage.get("footerH", null);
-  if (saved) setH(saved);
-  let drag = false;
-  handle.addEventListener("pointerdown", (e) => { drag = true; handle.classList.add("drag"); handle.setPointerCapture(e.pointerId); });
-  handle.addEventListener("pointermove", (e) => {
-    if (!drag) return;
-    setH(Math.min(Math.max(90, window.innerHeight * 0.65), Math.max(90, window.innerHeight - e.clientY)));
-  });
-  handle.addEventListener("pointerup", () => {
-    drag = false; handle.classList.remove("drag");
-    storage.set("footerH", parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--footer-h")) || null);
-  });
-  handle.addEventListener("dblclick", () => { document.documentElement.style.removeProperty("--footer-h"); storage.set("footerH", null); });
-}
+// ------------------------------------------------------------------ stimulus window
 let stimFor = null;
 function updateStimulus() {
-  const s = store.get("session"), on = store.get("settings").showStimulus;
-  $("#btn-stim").classList.toggle("active", !!on);
-  $("#btn-stim").hidden = !s;
+  const s = store.get("session");
   $("#btn-stim").closest(".view-bar").hidden = !s;
-  const was = $("#stim-panel").hidden;
-  $("#stim-panel").hidden = !(on && s);
-  if (on && s && was) placeStim();
-  if (!on || !s) return;
+  document.body.classList.toggle("no-session", !s); // floating Stimulus / Behaviour hide until a session is open
+  if (!dock.has("stimulus")) return;
+  if (!s) { stimFor = null; stimView.setStatus("Open a session to see what was on the mouse's screen."); return; }
   const key = `${s.dataset}/${s.id}`;
   if (stimFor !== key) {
     stimFor = key;
@@ -1186,53 +1241,7 @@ function updateStimulus() {
   }
   stimView.setTime(store.get("time"));
 }
-$("#btn-stim").addEventListener("click", () => {
-  if (!store.get("settings").showStimulus) track("stimulus-screen", "Turned on the stimulus screen");
-  store.setting("showStimulus", !store.get("settings").showStimulus);
-});
 store.on(["time", "session", "settings"], updateStimulus);
-
-// ------------------------------------------------------------------ Python window
-// Python (Pyodide) with the open session's data; loaded the first time it is opened.
-let python = null;
-async function togglePython() {
-  if (!python) {
-    const { PythonPanel } = await import("./python-panel.js");
-    python = new PythonPanel({
-      api,
-      context: () => {
-        const s = store.get("session");
-        return s ? { key: `${s.dataset}/${s.id}`, dataset: s.dataset, id: s.id, time: store.get("time"), window: traceWindow() } : {};
-      },
-      onViewer: (m) => {
-        const s = store.get("session");
-        if (!s) return;
-        if (m.op === "goto") seek(m.t, { pause: true });
-        else if (m.op === "bookmark") {
-          const t = Math.min(duration(), Math.max(0, +m.t));
-          store.set({ bookmarks: [...store.get("bookmarks"), { id: Math.random().toString(36).slice(2, 9), t, label: m.label || "" }] });
-        } else if (m.op === "select") {
-          let sel = { ...DEFAULT_SELECTION };
-          if (m.mode === "area") {
-            if (!s.meta.channels.areas.includes(m.area)) throw new Error(`No channel in area ${m.area} in this session`);
-            sel = { ...sel, mode: "area", area: m.area };
-          } else if (m.mode === "probe") {
-            const p = s.meta.probes.find((x) => x.name === m.probe || String(x.id) === m.probe);
-            if (!p) throw new Error(`No probe named ${m.probe}`);
-            sel = { ...sel, mode: "probe", probe: p.id };
-          }
-          store.set({ sel3d: sel, selTraces: { ...sel } });
-        }
-      },
-      onClose: () => { python.hide(); $("#btn-python").classList.remove("active"); },
-    });
-  }
-  if (python.open) python.hide();
-  else { track("python", "Opened the Python window"); python.show(); }
-  $("#btn-python").classList.toggle("active", python.open);
-}
-$("#btn-python").addEventListener("click", () => togglePython().catch((e) => toast(`Python window: ${e.message}`, "error")));
-supports("pyData").then((ok) => { $("#btn-python").hidden = !ok; });
 
 // ------------------------------------------------------------------ start
 async function start() {

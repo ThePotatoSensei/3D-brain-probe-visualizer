@@ -25,6 +25,12 @@ export class StimulusView {
     el.replaceChildren(this.canvas, this.caption);
     this.ctx = this.canvas.getContext("2d");
     this.img = this.ctx.createImageData(W, H);
+    // shown as big as the window allows, keeping the screen's proportions
+    new ResizeObserver(() => {
+      const aw = Math.max(60, el.clientWidth - 8), ah = Math.max(34, el.clientHeight - this.caption.offsetHeight - 10);
+      const k = Math.min(aw / W, ah / H);
+      this.canvas.style.width = `${Math.round(W * k)}px`; this.canvas.style.height = `${Math.round(H * k)}px`;
+    }).observe(el);
     this.data = null;
     this.status = "";
     this.last = null;
@@ -58,7 +64,7 @@ export class StimulusView {
   }
 
   setTime(t) {
-    if (!this.data || this.el.closest(".float-panel")?.hidden) return;
+    if (!this.data || this.el.offsetParent === null) return; // not on screen
     const cur = this._current(t);
     if (!cur) {
       if (this.last !== "grey") { this._drawGrey(0.5); this.caption.textContent = "grey screen"; this.last = "grey"; }
