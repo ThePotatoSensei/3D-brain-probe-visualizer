@@ -58,7 +58,8 @@ async function datasetSessions(cfg) {
 }
 
 const base = new URL("../../", import.meta.url); // the site's web root
-const workerUrl = (name) => new URL(`./${name}`, import.meta.url);
+// keeps this build's ?v= stamp, so a new build never runs with cached old workers
+const workerUrl = (name) => new URL(`./${name}${new URL(import.meta.url).search}`, import.meta.url);
 
 // ------------------------------------------------------------------ storage
 const store = new WorkerRPC(workerUrl("spike-worker.js"));

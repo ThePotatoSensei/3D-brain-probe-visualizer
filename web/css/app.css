@@ -283,3 +283,13 @@ body.traces-right .splitter { cursor: col-resize; }
 .lfp-est .big { font-weight: 600; }
 .seg .more-ds { background: transparent; border: 0; color: var(--muted); padding: 4px 8px; font: inherit; cursor: pointer; }
 .seg .more-ds.active { background: var(--panel-2); color: var(--text); border-radius: 6px; }
+
+.piece-error { color: #ff8a8a; font-size: 11px; margin-top: 2px; word-break: break-word; user-select: text; }
+.float-panel.behav-panel { width: 222px; }
+.float-panel.behav-panel canvas { width: 214px; height: 120px; }
+.float-panel.behav-panel.compact { width: 151px; }
+.float-panel.behav-panel.compact canvas { width: 143px; height: 80px; }
+@media (max-width: 700px) {
+  .float-panel.behav-panel { width: 151px; }
+  .float-panel.behav-panel canvas { width: 143px; height: 80px; }
+}

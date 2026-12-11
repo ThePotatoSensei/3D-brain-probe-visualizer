@@ -96,6 +96,7 @@ export class BrowserSession {
 
     const ends = [this.running.t[this.running.t.length - 1] || 0, this.stim.stops[this.stim.stops.length - 1] || 0, info.duration || 0];
     this.duration = Math.max(...ends.filter(Number.isFinite), 1);
+    this.readWarnings = info.warnings || [];
     this._weights = null;
   }
 
@@ -127,7 +128,7 @@ export class BrowserSession {
         good: this.good, mean_rate: rates,
         isi_violations: this.units.isi_violations, presence_ratio: this.units.presence_ratio, amplitude_cutoff: this.units.amplitude_cutoff,
       },
-      areas, unit_areas: unitAreas, has_pupil: !!this.pupil, pupil_range: this._pupilRange(), running_range: this._runningRange(),
+      areas, unit_areas: unitAreas, has_pupil: !!this.pupil, pupil_range: this._pupilRange(), running_range: this._runningRange(), read_warnings: this.readWarnings,
       events: Object.fromEntries(Object.entries(this.events).map(([k, v]) => [k, v.length])),
       epochs: this.epochs,
       spikes: await this.svc.spikes.progress(),

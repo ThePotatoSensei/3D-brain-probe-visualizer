@@ -131,8 +131,9 @@ export class Sidebar {
         right = h("button", { class: "btn small", title: st?.error || "" }, st?.status === "error" ? "Retry" : "Download");
         right.addEventListener("click", () => this._get(dsKey, sid, [p.key]));
       }
+      const failed = st?.status === "error" && st.error ? h("div", { class: "piece-error" }, `Failed: ${st.error}`) : null;
       return h("div", { class: "piece" },
-        h("label", {}, p.label, p.note ? h("div", { class: "muted", style: { fontSize: "11px" } }, p.note) : null), right);
+        h("label", {}, p.label, p.note ? h("div", { class: "muted", style: { fontSize: "11px" } }, p.note) : null, failed), right);
     });
     const missingLfp = this.pieces.filter((p) => p.kind === "lfp" && !p.cached && !downloadState(dsKey, sid, p.key));
     card.append(

@@ -61,6 +61,7 @@ async function copyDiagnostics() {
   if (s) {
     const m = s.meta, ch = m.channels;
     out.session = { dataset: s.dataset, id: s.id, label: m.label, duration: m.duration, time: store.get("time"), spikes: loader.activity?.spikes || null };
+    if (m.read_warnings?.length) out.session.read_warnings = m.read_warnings;
     out.probes = m.probes.map((p) => {
       const idx = ch.ids.map((_, i) => i).filter((i) => ch.probe_ids[i] === p.id);
       const range = (a) => { const v = idx.map((i) => a?.[i]).filter((x) => Number.isFinite(x)); return v.length ? [Math.round(Math.min(...v)), Math.round(Math.max(...v)), v.length] : null; };
@@ -557,6 +558,10 @@ async function openSession(dataset, id, { keepView = false } = {}) {
   $("#empty3d").hidden = true;
 
   const patch = { session: { dataset, id, meta, overview } };
+  if (meta.read_warnings?.length) {
+    console.warn("parts of the session file could not be read:", meta.read_warnings);
+    toast(`Opened, but some parts could not be read (${meta.read_warnings.map((w) => w.split(":")[0]).join(", ")}). Settings → Copy diagnostics has the details.`, "warn");
+  }
   if (!same) {
     const firstStim = meta.epochs.find((e) => e.name !== "spontaneous");
     patch.time = firstStim ? Math.min(meta.duration, firstStim.start + 2) : 0;

@@ -4,7 +4,7 @@
 
 import { h } from "./util.js";
 
-const W = 192, H = 120;
+const W = 214, H = 120;
 
 function valueAt(series, t) {
   if (!series || !series.t || series.t.length === 0) return null;
@@ -63,7 +63,7 @@ export class BehaviourView {
 
     // running speed bar: forward up, backward down from the zero line, scaled to the
     // session's range (a small triangle when a value goes past the end)
-    const bx = 110, by = 14, bw = 12, bh = 80;
+    const bx = 124, by = 14, bw = 12, bh = 80;
     const top = Math.max(20, runMax * 3, runRange?.[1] ?? 0), bottom = Math.min(0, runRange?.[0] ?? 0);
     const span = top - bottom, yOf = (v) => by + bh * (top - Math.min(top, Math.max(bottom, v))) / span;
     const y0 = yOf(0);
@@ -81,17 +81,24 @@ export class BehaviourView {
     ctx.fillStyle = "#8693a6"; ctx.fillRect(bx - 3, y0, bw + 6, 1); // zero
     const ty = yOf(runMax || 5);
     ctx.strokeStyle = "#ff6b6b"; ctx.setLineDash([2, 2]); ctx.beginPath(); ctx.moveTo(bx - 3, ty); ctx.lineTo(bx + bw + 3, ty); ctx.stroke(); ctx.setLineDash([]);
+    // value labels on the left: zero, the threshold and the top of the scale (cm/s)
+    ctx.font = "8px system-ui"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "#8693a6"; ctx.fillText("0", bx - 5, y0);
+    if (Math.abs(ty - y0) > 7) { ctx.fillStyle = "#ff8a8a"; ctx.fillText(`${+(runMax || 5).toFixed(1)}`, bx - 5, ty); }
+    if (ty - by > 7) { ctx.fillStyle = "#8693a6"; ctx.fillText(`${Math.round(top)}`, bx - 5, by + 3); }
+    if (bottom < 0 && by + bh - y0 > 7) { ctx.fillStyle = "#8693a6"; ctx.fillText(`${Math.round(bottom)}`, bx - 5, by + bh - 3); }
+    ctx.textBaseline = "alphabetic";
     ctx.fillStyle = "#8693a6"; ctx.font = "9px system-ui"; ctx.textAlign = "center";
-    ctx.fillText("run", bx + bw / 2, by + bh + 11);
+    ctx.fillText("run cm/s", bx + bw / 2, by + bh + 11);
 
     // licks and rewards (Visual Behavior)
     const ev = buf?.events || {};
     const lick = near(ev.licks, t, 0.15), reward = near(ev.rewards, t, 0.4);
     ctx.textAlign = "left"; ctx.font = "10px system-ui";
-    ctx.fillStyle = lick ? "#ffd166" : "#3a4556"; ctx.beginPath(); ctx.arc(140, 30, 5, 0, 2 * Math.PI); ctx.fill();
-    ctx.fillText("lick", 148, 34);
-    ctx.fillStyle = reward ? "#4cc2ff" : "#3a4556"; ctx.beginPath(); ctx.arc(140, 52, 5, 0, 2 * Math.PI); ctx.fill();
-    ctx.fillText("reward", 148, 56);
+    ctx.fillStyle = lick ? "#ffd166" : "#3a4556"; ctx.beginPath(); ctx.arc(158, 30, 5, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillText("lick", 166, 34);
+    ctx.fillStyle = reward ? "#4cc2ff" : "#3a4556"; ctx.beginPath(); ctx.arc(158, 52, 5, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillText("reward", 166, 56);
 
     const parts = [];
     if (buf?.pupil) parts.push(blink ? "pupil: blink" : Number.isFinite(pupil) ? `pupil ${pupil.toFixed(1)}` : "pupil: –");

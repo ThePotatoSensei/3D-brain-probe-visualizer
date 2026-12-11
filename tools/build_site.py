@@ -218,6 +218,28 @@ def add_goatcounter(out: Path, code: str):
     print(f"usage counting on: https://{code}.goatcounter.com")
 
 
+def stamp_versions(out: Path):
+    """Add ?v=<build> to every script and style URL, so browsers load a new build at once
+    instead of reusing cached files (GitHub Pages lets them keep files for 10 minutes)."""
+    import hashlib
+    ver = os.environ.get("GITHUB_SHA", "")[:10]
+    if not ver:
+        h = hashlib.sha1()
+        for f in sorted((ROOT / "web").rglob("*")):
+            if f.is_file() and f.suffix in (".js", ".css", ".html"):
+                h.update(f.read_bytes())
+        ver = h.hexdigest()[:10]
+    spec = re.compile(r"""((?:\bfrom|\bimport)\s*\(?\s*)(["'])(\.{1,2}/[^"'?]+\.js)\2""")
+    for f in (out / "js").rglob("*.js"):
+        f.write_text(spec.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}?v={ver}{m.group(2)}", f.read_text()))
+    page = out / "index.html"
+    html = page.read_text()
+    for a in ('src="js/main.js"', 'href="css/app.css"'):
+        html = html.replace(a, a[:-1] + f'?v={ver}"')
+    page.write_text(html)
+    print(f"script version: {ver}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="_site")
@@ -231,6 +253,7 @@ def main():
         shutil.rmtree(out)
     shutil.copytree(ROOT / "web", out)
     (out / ".nojekyll").write_text("")
+    stamp_versions(out)
     add_goatcounter(out, args.goatcounter.strip())
     build_demo(out)
     if args.atlas:

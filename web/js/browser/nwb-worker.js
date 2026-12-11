@@ -6,7 +6,7 @@
 //
 // Messages: {id, op, args} -> {id, ok, result | error}
 
-self.importScripts(new URL("../../vendor/h5wasm/h5wasm.js", self.location).href);
+self.importScripts(new URL(`../../vendor/h5wasm/h5wasm.js${self.location.search}`, self.location).href);
 
 // S3 serves byte ranges, but the Accept-Ranges header is hidden from the
 // browser unless the bucket exposes it; without it the whole file would load.
@@ -184,36 +184,66 @@ function seriesTimes(g, n) {
 // Which channel each neuron sits on. Allen: peak_channel_id. Otherwise: the probe
 // of the neuron's electrodes plus its depth along the probe (cluster_depths), or
 // a peak_channel index into the electrode table.
-function unitChannels(u, ch, nUnits) {
+function unitChannels(u, ch, nUnits, f) {
   const direct = column(u, "peak_channel_id");
   if (direct) return toF64(direct);
   const ids = ch.ids, probe = ch.probe_ids, vert = ch.vertical;
   const out = new Float64Array(nUnits).fill(-1);
+  // which probe each unit is on: its electrode group (an HDF5 object reference), else
+  // the probe of its first electrode
   let unitProbe = null;
-  if (u.keys().includes("electrodes") && u.keys().includes("electrodes_index")) {
+  if (u.keys().includes("electrode_group") && f?.dereference) {
+    try {
+      const groupProbe = new Map(ch.group_names.map((g, i) => [g, probe[i]]));
+      const refs = u.get("electrode_group").value;
+      const cache = new Map();
+      unitProbe = Float64Array.from({ length: nUnits }, (_, k) => {
+        const r = refs[k];
+        const key = r?.ref_data ? Array.from(r.ref_data).join(",") : String(k);
+        if (!cache.has(key)) cache.set(key, groupProbe.get(nameOf(f.dereference(r))) ?? -1);
+        return cache.get(key);
+      });
+      if (unitProbe.every((x) => x < 0)) unitProbe = null;
+    } catch { unitProbe = null; }
+  }
+  if (!unitProbe && u.keys().includes("electrodes") && u.keys().includes("electrodes_index")) {
     const reg = toF64(values(u.get("electrodes"))), ri = toF64(values(u.get("electrodes_index")));
     unitProbe = Float64Array.from({ length: nUnits }, (_, k) => {
       const a = k === 0 ? 0 : ri[k - 1];
       return a < ri[k] ? probe[reg[a]] ?? -1 : -1;
     });
   }
-  const depth = column(u, "cluster_depths") || column(u, "depth") || column(u, "depths");
-  const peak = column(u, "peak_channel") || column(u, "peak_channel_index");
-  if (unitProbe && depth && vert.some(Number.isFinite)) {
-    const d = toF64(depth);
+  const depthCol = column(u, "cluster_depths") || column(u, "depth") || column(u, "depths");
+  const peakCol = column(u, "peak_channel") || column(u, "peak_channel_index");
+  const d = depthCol ? toF64(depthCol) : null, pk = peakCol ? toF64(peakCol) : null;
+  if (unitProbe) {
+    const rows = new Map(); // probe -> its rows in table order
+    for (let i = 0; i < ids.length; i++) { if (!rows.has(probe[i])) rows.set(probe[i], []); rows.get(probe[i]).push(i); }
+    const hasVert = vert.some(Number.isFinite);
     for (let k = 0; k < nUnits; k++) {
-      let best = -1, bd = Infinity;
-      for (let i = 0; i < ids.length; i++) {
-        if (probe[i] !== unitProbe[k] || !Number.isFinite(vert[i])) continue;
-        const e = Math.abs(vert[i] - d[k]);
-        if (e < bd) { bd = e; best = i; }
+      const mine = rows.get(unitProbe[k]);
+      if (!mine) continue;
+      // peak channel read as a row of the whole table or of this probe, from 0 or from 1
+      const cands = [];
+      if (pk && Number.isFinite(pk[k])) {
+        for (const i of [pk[k] - 1, pk[k]]) if (i >= 0 && i < ids.length && probe[i] === unitProbe[k]) cands.push(i);
+        for (const j of [pk[k] - 1, pk[k]]) if (j >= 0 && j < mine.length) cands.push(mine[j]);
       }
+      let best = -1;
+      if (d && hasVert && Number.isFinite(d[k])) {
+        // the reading that agrees with the unit's depth; else the nearest channel by depth
+        let bd = Infinity;
+        for (const i of cands) { const e = Math.abs(vert[i] - d[k]); if (e < bd) { bd = e; best = i; } }
+        if (!(bd <= 60)) {
+          best = -1; bd = Infinity;
+          for (const i of mine) { if (!Number.isFinite(vert[i])) continue; const e = Math.abs(vert[i] - d[k]); if (e < bd) { bd = e; best = i; } }
+        }
+      } else if (cands.length) best = cands[0];
       if (best >= 0) out[k] = ids[best];
     }
     return out;
   }
-  if (peak) {
-    const pk = toF64(peak);
+  if (pk) {
     const oneBased = Math.max(...pk) >= ids.length; // MATLAB-made files count from 1
     for (let k = 0; k < nUnits; k++) { const i = pk[k] - (oneBased ? 1 : 0); if (i >= 0 && i < ids.length) out[k] = ids[i]; }
   }
@@ -367,11 +397,24 @@ function lfpSeriesInFile(f, ch) {
 
 // ------------------------------------------------------------------ session file
 function readSession(f) {
-  const out = {};
+  const out = { warnings: [] };
+  // optional parts (behaviour, stimuli): a problem there is noted, not fatal
+  const soft = (part, fn, fallback = null) => {
+    try { return fn(); } catch (e) { out.warnings.push(`${part}: ${e?.message || e}`); return fallback; }
+  };
+  try { readCore(f, out); } catch (e) { throw new Error(`reading ${out._part || "the session"}: ${e?.message || e}`); }
+  delete out._part;
+  readBehaviour(f, out, soft);
+  return out;
+}
+
+function readCore(f, out) {
+  out._part = "session info";
   out.description = String(values(get(f, "session_description"))?.[0] ?? "");
   out.start_time = String(values(get(f, "session_start_time"))?.[0] ?? "");
 
   // channels
+  out._part = "channels";
   const el = get(f, "general/extracellular_ephys/electrodes");
   const ids = toF64(column(el, "id"));
   const n = ids.length;
@@ -414,12 +457,13 @@ function readSession(f) {
   };
 
   // units (metadata only; spike times are downloaded separately)
+  out._part = "units";
   const u = get(f, "units");
   if (isGroup(u) && u.keys().includes("spike_times")) {
     const idx = toF64(column(u, "spike_times_index"));
     out.units = {
       ids: Array.from(toF64(column(u, "id"))),
-      peak_channel_id: Array.from(unitChannels(u, out.channels, idx.length)),
+      peak_channel_id: Array.from(unitChannels(u, out.channels, idx.length, f)),
       isi_violations: Array.from(toF64(column(u, "isi_violations") || new Array(idx.length).fill(NaN))),
       presence_ratio: Array.from(toF64(column(u, "presence_ratio") || new Array(idx.length).fill(NaN))),
       amplitude_cutoff: Array.from(toF64(column(u, "amplitude_cutoff") || new Array(idx.length).fill(NaN))),
@@ -430,8 +474,25 @@ function readSession(f) {
   } else {
     out.units = null;
   }
+}
 
+function readBehaviour(f, out, soft) {
   // running speed
+  out.running = soft("running speed", () => readRunning(f));
+  out.pupil = soft("pupil", () => readPupil(f));
+  soft("licks and rewards", () => readEvents(f, out));
+  const pres = soft("stimulus tables", () => readPresentations(f), []);
+  for (const t of soft("task trials", () => taskStimuli(f), [])) pres.push(t);
+  out.lfp_series = soft("LFP in the session file", () => lfpSeriesInFile(f, out.channels), []);
+  out.stimulus = pres.map((p) => ({
+    table: p.table,
+    starts: p.starts, stops: p.stops, names: p.names,
+    is_change: p.change ? Array.from(p.change, (x) => !!num(x) && String(x) !== "False" && String(x) !== "0") : null,
+    omitted: p.omitted ? Array.from(p.omitted, (x) => !!num(x) && String(x) !== "False" && String(x) !== "0") : null,
+  }));
+}
+
+function readRunning(f) {
   const runMod = get(f, "processing/running");
   let run = null;
   if (isGroup(runMod)) {
@@ -444,9 +505,10 @@ function readSession(f) {
     }
   }
   if (!run) run = wheelSpeed(f);
-  out.running = run;
+  return run;
+}
 
-  // pupil
+function readPupil(f) {
   let pupil = null;
   const eye = get(f, "acquisition/EyeTracking/pupil_tracking") || findSeries(get(f, "acquisition/EyeTracking"), 0, (g) => /pupil/i.test(nameOf(g)));
   if (isGroup(eye)) {
@@ -469,9 +531,10 @@ function readSession(f) {
     if (t && d) pupil = { t, d };
   }
   if (!pupil) pupil = pupilByName(f);
-  out.pupil = pupil;
+  return pupil;
+}
 
-  // task events
+function readEvents(f, out) {
   const lickG = get(f, "processing/licking/licks");
   out.licks = isGroup(lickG) && lickG.keys().includes("timestamps") ? toF64(values(lickG.get("timestamps"))) : null;
   const rewG = get(f, "processing/rewards/autorewarded") || get(f, "processing/rewards/volume");
@@ -485,8 +548,10 @@ function readSession(f) {
     const ft = toF64(column(trials, "feedback_time")), fy = toF64(column(trials, "feedback_type") || new Array(ft.length).fill(1));
     out.rewards = ft.filter((x, i) => Number.isFinite(x) && fy[i] > 0);
   }
+}
 
-  // stimulus presentations from every interval table
+// stimulus presentations from every interval table
+function readPresentations(f) {
   const iv = get(f, "intervals");
   const pres = [];
   if (isGroup(iv)) {
@@ -503,16 +568,7 @@ function readSession(f) {
       pres.push({ table: label, starts, stops, names, change, omitted });
     }
   }
-  // task trials with left/right contrast (Steinmetz / IBL style) and their passive replay
-  for (const t of taskStimuli(f)) pres.push(t);
-  out.lfp_series = lfpSeriesInFile(f, out.channels);
-  out.stimulus = pres.map((p) => ({
-    table: p.table,
-    starts: p.starts, stops: p.stops, names: p.names,
-    is_change: p.change ? Array.from(p.change, (x) => !!num(x) && String(x) !== "False" && String(x) !== "0") : null,
-    omitted: p.omitted ? Array.from(p.omitted, (x) => !!num(x) && String(x) !== "False" && String(x) !== "0") : null,
-  }));
-  return out;
+  return pres;
 }
 
 // ------------------------------------------------------------------ stimulus details
