@@ -40,6 +40,13 @@ const TASKS = {
 
 // [pattern on the epoch name, what it means]
 const PARTS = [
+  [/50\/50 block/i, "Task trials in the first, unbiased block: the grating is as likely on the left as on the right."],
+  [/left \d+% block/i, "Task trials in a block where the grating appears on the left in most trials. Block changes are not signalled: the mouse can only learn them from experience."],
+  [/right \d+% block/i, "Task trials in a block where the grating appears on the right in most trials. Block changes are not signalled: the mouse can only learn them from experience."],
+  [/two screens/i, "The task: gratings on the left and/or right screen; the mouse turns a wheel towards the stronger one (or keeps still if there is none) to earn water."],
+  [/wheel task/i, "The task: the mouse turns a wheel to bring the grating to the centre and earns water when it is right."],
+  [/passive replay/i, "Passive part: the task's stimuli (and tones, valve clicks, noise) are replayed while the mouse is not doing the task, so there is no reward."],
+  [/· task$/i, "The active task: the mouse can earn water by licking after an image change."],
   [/^spont/i, "Spontaneous activity: a grey or dark screen with nothing happening, to see what the brain does on its own."],
   [/^task/i, "The task: the trials where the mouse makes choices and can earn water."],
   [/passive/i, "Passive part: stimuli are replayed while the mouse is not doing the task (no reward)."],

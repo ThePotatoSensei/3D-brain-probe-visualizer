@@ -72,7 +72,7 @@ export class BrowserSession {
     for (const tb of info.stimulus || []) {
       const spont = /spontaneous/i.test(tb.table);
       for (let i = 0; i < tb.starts.length; i++) {
-        epochs.push({ start: tb.starts[i], stop: tb.stops[i], name: tb.table });
+        epochs.push({ start: tb.epoch_starts?.[i] ?? tb.starts[i], stop: tb.epoch_stops?.[i] ?? tb.stops[i], name: tb.epoch_names?.[i] || tb.table });
         if (spont || tb.omitted?.[i]) continue;
         pres.push({ s: tb.starts[i], e: Number.isFinite(tb.stops[i]) ? tb.stops[i] : tb.starts[i] + 0.25, n: tb.names[i] || tb.table, c: !!tb.is_change?.[i] });
       }

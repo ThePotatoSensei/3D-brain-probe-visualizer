@@ -164,16 +164,18 @@ export class Sidebar {
     const sub = [`${m.probes.length} probe${m.probes.length === 1 ? "" : "s"}`, `${fmtNum(m.units.ids.length)} neurons${nGood != null ? ` (${fmtNum(nGood)} good)` : ""}`, fmtTime(m.duration)].join(" · ");
     const task = taskInfo(dsKey, projectOf(m.label));
     const parts = sessionParts(m.epochs);
+    const said = new Set(); // explain each kind of part once
+    const explain = (name) => { const t = partInfo(name); if (!t || said.has(t)) return ""; said.add(t); return t; };
     const partsEl = h("div", { class: "parts" }, ...parts.slice(0, 60).map((p) => h("button", {
       class: "part", "data-start": p.start, "data-stop": p.stop, title: `Go to ${fmtTime(p.start)}`,
       onclick: () => this.seek(p.start + 0.01),
     },
     h("span", { class: "pt" }, `${fmtTime(p.start).replace(/\.\d+$/, "")}`),
-    h("span", {}, h("div", { class: "pn" }, p.name.replaceAll("_", " ") + (p.n > 1 ? ` ×${p.n}` : "")), partInfo(p.name) ? h("div", { class: "pd" }, partInfo(p.name)) : ""))));
+    h("span", {}, h("div", { class: "pn" }, p.name.replaceAll("_", " ") + (p.n > 1 ? ` ×${p.n}` : "")), ((t) => (t ? h("div", { class: "pd" }, t) : ""))(explain(p.name))))));
     const card = h("div", { class: "open-card" },
       h("div", { class: "oc-title" }, m.label),
       h("div", { class: "oc-sub" }, sub),
-      m.description && !/^data and metadata for an ecephys session$/i.test(m.description) ? h("div", { class: "oc-sub" }, m.description) : "",
+      m.description && m.description !== m.label && !/^data and metadata for an ecephys session$/i.test(m.description) ? h("div", { class: "oc-sub" }, m.description) : "",
       task ? fold("task", "What the mouse does", [h("div", { class: "task-title" }, task.title), h("p", { class: "task-text" }, task.text)], { open: true, note: task.title.length < 30 ? task.title : "" }) : "",
       parts.length ? fold("parts", "Parts of this session", partsEl, { open: true, note: `${parts.length}` }) : "",
       fold("files", "Files on this device", files, { note: this.pieces ? this._filesNote() : "" }),
@@ -364,7 +366,7 @@ export class Sidebar {
     const parts = [
       h("div", { class: "section-title" }, "Selection"),
       h("label", { class: "row" }, link, "Same selection for 3D view and traces"),
-      linked ? null : h("label", { class: "row", style: { marginTop: "6px" } }, "Clicks in 3D edit", target),
+      linked ? "" : h("label", { class: "row", style: { marginTop: "6px" } }, "Clicks in 3D edit", target),
     ];
     if (linked) parts.push(this._selEditor("Both views", "sel3d", meta, true));
     else {

@@ -341,7 +341,24 @@ function contrastTables(f) {
       if (!fb && rw) fb = Float64Array.from(toBool(rw), (x) => (x ? 1 : -1));
       const ok = [...st.keys()].filter((i) => Number.isFinite(st[i]));
       const pick = (a) => (a ? ok.map((i) => a[i]) : null);
+      // whole trials and the block they belong to, for naming the parts of the session
+      const ts = col("start_time"), te = col("stop_time");
+      const tS = ts ? toF64(ts) : null, tE = te ? toF64(te) : null;
+      const pl = col("probability_left");
+      const pL = pl ? toF64(pl) : null;
+      const ibl = !!gc;
+      const blockName = (i) => {
+        if (!pL || !Number.isFinite(pL[i])) return "";
+        const v = pL[i];
+        return Math.abs(v - 0.5) < 0.01 ? " · 50/50 block" : v > 0.5 ? ` · left ${Math.round(v * 100)}% block` : ` · right ${Math.round((1 - v) * 100)}% block`;
+      };
+      const epochs = {
+        epoch_starts: ok.map((i) => (tS && Number.isFinite(tS[i]) ? tS[i] : st[i])),
+        epoch_stops: ok.map((i) => (tE && Number.isFinite(tE[i]) ? tE[i] : Number.isFinite(end[i]) ? end[i] : st[i] + 1)),
+        epoch_names: ok.map((i) => `${ibl ? "wheel task" : "wheel task (two screens)"}${blockName(i)}`),
+      };
       out.push({
+        ...epochs,
         table: "task", starts: ok.map((i) => st[i]),
         stops: ok.map((i) => (Number.isFinite(end[i]) && end[i] > st[i] ? end[i] : st[i] + 1)),
         cols: {
@@ -375,6 +392,8 @@ const contrastName = (L, R) => `left ${Math.round((L || 0) * 100)}% · right ${M
 // stimulus tables for the timeline (names only)
 function taskStimuli(f) {
   const out = contrastTables(f).map((t) => ({
+    epoch_starts: t.epoch_starts, epoch_stops: t.epoch_stops,
+    epoch_names: t.epoch_names || (t.table === "passive" ? t.starts.map(() => "passive replay") : null),
     table: t.table, starts: Float64Array.from(t.starts), stops: Float64Array.from(t.stops),
     names: t.starts.map((_, i) => contrastName(t.cols.contrast_left[i], t.cols.contrast_right[i])),
     change: null, omitted: null,
@@ -384,7 +403,7 @@ function taskStimuli(f) {
   if (isGroup(rp) && rp.keys().includes("start_time")) {
     const st = toF64(column(rp, "start_time")), sp = toF64(column(rp, "stop_time") || st.map((x) => x + 0.1));
     const ty = toStrings(column(rp, "stim_type") || new Array(st.length).fill("replay"));
-    out.push({ table: "passive", starts: st, stops: sp, names: ty.map((x) => `passive ${x}`), change: null, omitted: null });
+    out.push({ table: "passive", starts: st, stops: sp, names: ty.map((x) => `passive ${x}`), epoch_names: ty.map(() => "passive replay"), change: null, omitted: null });
   }
   const pi = get(f, "processing/passive_protocol/passive_intervals");
   if (isGroup(pi) && pi.keys().includes("start_time")) {
@@ -562,6 +581,7 @@ function readBehaviour(f, out, soft) {
   out.lfp_series = soft("LFP in the session file", () => lfpSeriesInFile(f, out.channels), []);
   out.stimulus = pres.map((p) => ({
     table: p.table,
+    epoch_names: p.epoch_names || null, epoch_starts: p.epoch_starts || null, epoch_stops: p.epoch_stops || null,
     starts: p.starts, stops: p.stops, names: p.names,
     is_change: p.change ? Array.from(p.change, (x) => !!num(x) && String(x) !== "False" && String(x) !== "0") : null,
     omitted: p.omitted ? Array.from(p.omitted, (x) => !!num(x) && String(x) !== "False" && String(x) !== "0") : null,
@@ -662,7 +682,9 @@ function readPresentations(f) {
       const names = toStrings(column(tb, "image_name") || column(tb, "stimulus_name") || new Array(starts.length).fill(label));
       const change = column(tb, "is_change");
       const omitted = column(tb, "omitted");
-      pres.push({ table: label, starts, stops, names, change, omitted });
+      const active = column(tb, "active");
+      const epoch_names = active ? toBool(active).map((a) => `${label}${a ? " · task" : " · passive replay"}`) : null;
+      pres.push({ table: label, starts, stops, names, change, omitted, epoch_names });
     }
   }
   return pres;

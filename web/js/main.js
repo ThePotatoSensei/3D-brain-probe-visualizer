@@ -240,6 +240,35 @@ function showTooltip(hit, e) {
 // Channel rows in the trace panel: [{id, lfpId}], one row per selected channel.
 // lfpId is the channel whose LFP is drawn (the nearest recorded one when this
 // channel has no LFP of its own).
+// neurons near each channel (same ±2 channels as the trace rasters): {good, all}
+let nearCache = { key: null, map: null };
+function neuronsNear(meta) {
+  const key = `${meta.dataset}/${meta.session_id}`;
+  if (nearCache.key === key) return nearCache.map;
+  const ch = meta.channels, R = 2;
+  const idx = new Map(ch.ids.map((id, i) => [id, i]));
+  const byProbe = new Map(); // probe -> depth index -> {good, all}
+  meta.units.channel_ids.forEach((c, k) => {
+    const i = idx.get(c);
+    if (i === undefined) return;
+    const p = ch.probe_ids[i];
+    if (!byProbe.has(p)) byProbe.set(p, new Map());
+    const m = byProbe.get(p), d = ch.depth_index[i];
+    const e = m.get(d) || { good: 0, all: 0 };
+    e.all++; if (!meta.units.good || meta.units.good[k]) e.good++;
+    m.set(d, e);
+  });
+  const map = new Map();
+  ch.ids.forEach((id, i) => {
+    const m = byProbe.get(ch.probe_ids[i]);
+    let good = 0, all = 0;
+    if (m) for (let d = ch.depth_index[i] - R; d <= ch.depth_index[i] + R; d++) { const e = m.get(d); if (e) { good += e.good; all += e.all; } }
+    map.set(id, { good, all });
+  });
+  nearCache = { key, map };
+  return map;
+}
+
 function traceChannels() {
   const s = store.get("session");
   const rows = store.get("settings").rows;
@@ -274,8 +303,17 @@ function traceChannels() {
   });
   const max = store.get("settings").maxLfpRows;
   if (ids.length > max) {
+    // spread over the selection; in each stretch take the channel with the most
+    // neurons nearby (the middle one when none has any)
+    const near = neuronsNear(meta), good = store.get("settings").goodOnly;
+    const n = (id) => { const e = near.get(id); return e ? (good ? e.good : e.all) : 0; };
     const step = ids.length / max;
-    ids = Array.from({ length: max }, (_, k) => ids[Math.floor(k * step + step / 2)]);
+    ids = Array.from({ length: max }, (_, k) => {
+      const a = Math.floor(k * step), b = Math.max(a + 1, Math.floor((k + 1) * step));
+      let best = ids[Math.floor((a + b) / 2)];
+      for (let j = a; j < b; j++) if (n(ids[j]) > n(best)) best = ids[j];
+      return best;
+    });
   }
   // probes without any LFP (e.g. Steinmetz 2019): spikes only
   const hasLfp = new Map(meta.probes.map((p) => [p.id, !!p.lfp]));
@@ -317,7 +355,12 @@ function updateTraceRows() {
     const nU = sp ? sp.unitIds.length : null;
     const span = loader.traces ? loader.traces.t1 - loader.traces.t0 : 0;
     const rate = sp && nU && span > 0 && !sp.loading ? ` (${fmtNum(sp.times.length / span / nU)} spikes/s each)` : "";
-    const what = [st.rows.lfp && lfpId != null ? "LFP" : null, nU != null ? (nU ? `${nU} neuron${nU === 1 ? "" : "s"}${rate}` : "no neurons here") : null].filter(Boolean).join(" + ");
+    let none = "no neurons recorded here";
+    if (nU === 0) {
+      const e = neuronsNear(meta).get(id);
+      if (st.goodOnly && e?.all) none = `no good-quality neurons here (${e.all} hidden by the quality filter)`;
+    }
+    const what = [st.rows.lfp && lfpId != null ? "LFP" : null, nU != null ? (nU ? `${nU} neuron${nU === 1 ? "" : "s"}${rate}` : none) : null].filter(Boolean).join(" + ");
     const sg = lfpId != null ? loader.traces?.spectro?.get(lfpId) : null;
     const [rw0, rw1] = traceWindow();
     const nRip = st.rows.ripples && sg ? sg.ripples.filter((r) => r.peak >= rw0 && r.peak <= rw1).length : 0;
@@ -619,8 +662,20 @@ function defaultTraceSelection(meta) {
   if (ca1.length >= 2) {
     const probe = ch.probe_ids[ca1[0]];
     const same = ca1.filter((i) => ch.probe_ids[i] === probe).sort((a, b) => ch.depth_index[b] - ch.depth_index[a]);
-    const pyr = same[Math.floor(same.length * 0.3)];
-    const rad = same[Math.min(same.length - 1, Math.floor(same.length * 0.75))];
+    // the pyramidal layer is where the CA1 neurons are: the channel with the most of them
+    const near = neuronsNear(meta), good = store.get("settings").goodOnly;
+    const n = (i) => { const e = near.get(ch.ids[i]); return e ? (good ? e.good : e.all) : 0; };
+    let pyr = same[Math.floor(same.length * 0.3)];
+    for (const i of same) if (n(i) > n(pyr)) pyr = i;
+    const hasLfp = meta.probes.find((p) => p.id === probe)?.lfp;
+    // second row: with LFP, a channel ~150 µm deeper (stratum radiatum, where ripples' sharp waves show);
+    // without LFP, the next most populated CA1 channel a little away
+    let rad;
+    if (hasLfp) rad = same.find((i) => ch.depth_index[pyr] - ch.depth_index[i] >= 15) ?? same[same.length - 1];
+    else {
+      const far = same.filter((i) => Math.abs(ch.depth_index[i] - ch.depth_index[pyr]) >= 6);
+      rad = far.length ? far.reduce((b, i) => (n(i) > n(b) ? i : b), far[0]) : same[same.length - 1];
+    }
     return { ...DEFAULT_SELECTION, mode: "custom", custom: [...new Set([ch.ids[pyr], ch.ids[rad]])] };
   }
   const first = meta.probes[0]?.id;
@@ -817,7 +872,7 @@ $("#dataset-select").addEventListener("change", (e) => { store.set({ dataset: e.
 function setSessionTitle(meta) {
   const el = $("#session-title");
   if (!meta) { el.replaceChildren(h("span", { class: "st-main" }, "No session open")); el.title = ""; return; }
-  const desc = meta.description && !/^data and metadata for an ecephys session$/i.test(meta.description) ? meta.description : "";
+  const desc = meta.description && meta.description !== meta.label && !/^data and metadata for an ecephys session$/i.test(meta.description) ? meta.description : "";
   el.replaceChildren(h("span", { class: "st-main" }, meta.label), desc ? h("span", { class: "st-sub" }, desc) : "");
   el.title = [meta.label, meta.description].filter(Boolean).join("\n");
 }
