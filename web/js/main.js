@@ -17,6 +17,7 @@ const brain = new Brain3D($("#view3d"), {
   onHover: (hit, e) => showTooltip(hit, e),
 });
 const traces = new TracePanel($("#trace-rows"), {
+  ruler: $("#trace-ruler"),
   onSeek: (t) => seek(t, { pause: true }),
   onZoom: (k) => store.setting("traceWindow", Math.min(60, Math.max(0.25, +(store.get("settings").traceWindow * k).toFixed(2)))),
 });
@@ -244,7 +245,7 @@ function updateTraceRows() {
     const via = st.rows.lfp && src != null && src !== id && index.has(src) ? ` (LFP from #${ch.depth_index[index.get(src)]})` : "";
     const sp = st.rows.channelSpikes ? loader.traces?.chSpikes?.get(id) : null;
     const nU = sp ? sp.unitIds.length : null;
-    const what = [st.rows.lfp ? "LFP" : null, nU != null ? `${nU} neuron${nU === 1 ? "" : "s"}` : null].filter(Boolean).join(" + ");
+    const what = [st.rows.lfp ? "LFP" : null, nU != null ? (nU ? `${nU} neuron${nU === 1 ? "" : "s"}` : "no neurons here") : null].filter(Boolean).join(" + ");
     let note = st.rows.lfp && lfpId != null && missing.has(lfpId) ? lfpNote(missing.get(lfpId), probe?.name) : undefined;
     if (!note && sp?.loading) note = `Spike times still downloading (${Math.round((loader.traces?.spikes?.fraction || 0) * 100)}%)`;
     if (!note && st.rows.lfp && lfpId == null) note = "No LFP recorded on this probe";
@@ -316,14 +317,27 @@ function renderLegend() {
     missing, sp].filter(Boolean));
 }
 
+// probe list in the 3D view: eye to hide a probe, warning when two shanks run into each other
 function renderProbeLegend() {
   const s = store.get("session");
   const el = $("#probe-legend");
   if (!s) { el.replaceChildren(); el.hidden = true; return; }
   el.hidden = false;
-  el.replaceChildren(...s.meta.probes.map((p, i) => h("div", {},
-    p.name, h("span", { class: "muted" }, p.lfp ? "LFP" : "no LFP"),
-    h("span", { class: "swatch", style: { background: PROBE_COLORS[i % PROBE_COLORS.length] } }))));
+  const hidden = new Set(store.get("hidden3d")?.probes || []);
+  const name = (id) => s.meta.probes.find((p) => p.id === id)?.name;
+  const clashes = brain.probeClashes();
+  el.replaceChildren(...s.meta.probes.map((p, i) => {
+    const off = hidden.has(p.id);
+    const eye = h("button", { class: `eye${off ? " off" : ""}`, title: off ? `Show ${p.name}` : `Hide ${p.name}` }, "👁");
+    eye.addEventListener("click", () => toggleHidden("probes", p.id, !off));
+    const mine = clashes.filter((c) => c.a === p.id || c.b === p.id);
+    const warn = mine.length ? h("span", {
+      class: "warn", title: mine.map((c) => `Passes ${Math.round(c.dist * 1000)} µm from ${name(c.a === p.id ? c.b : c.a)} in the Allen positions: two probes cannot really be this close, so one of the two placements is probably off`).join("\n"),
+    }, "⚠") : null;
+    return h("div", { class: off ? "off" : "" }, eye, h("span", { class: "name" }, p.name), warn,
+      h("span", { class: "muted" }, p.lfp ? "LFP" : "no LFP"),
+      h("span", { class: "swatch", style: { background: PROBE_COLORS[i % PROBE_COLORS.length] } }));
+  }));
 }
 
 function updateReadout() {
@@ -480,6 +494,7 @@ async function openSession(dataset, id, { keepView = false } = {}) {
     try {
       const r = await api.meshes(dataset, Object.keys(meta.areas));
       brain.setMeshes(r.meshes, dec);
+      renderProbeLegend(); // overlap check needs the brain surface
       if (r.missing.length && dataset !== "demo") {
         const real = r.missing.filter((m) => !/no mesh/.test(m.reason));
         if (real.length) toast(`Some brain meshes could not be loaded (${real.length}). They need internet the first time.`, "error");
@@ -616,6 +631,7 @@ store.on(["time"], () => {
 
 store.on(["settings"], (state) => {
   brain.applySettings(state.settings);
+  renderProbeLegend();
   updateTraceRows();
   requestData();
   renderLegend();
@@ -634,6 +650,7 @@ store.on(["selTraces"], () => { updateTraceRows(); requestData(); });
 
 store.on(["hidden3d"], () => {
   brain.setHidden(store.get("hidden3d"));
+  renderProbeLegend();
   const s = store.get("session");
   if (s) storage.set(`hidden:${s.dataset}/${s.id}`, store.get("hidden3d"));
 });
@@ -721,7 +738,20 @@ $("#speed").addEventListener("change", (e) => store.set({ speed: +e.target.value
 $("#btn-bookmark").addEventListener("click", () => addBookmark());
 $("#btn-preset-save").addEventListener("click", () => savePreset());
 $("#preset-file").addEventListener("change", (e) => { const f = e.target.files[0]; if (f) loadPreset(f); e.target.value = ""; });
-for (const b of document.querySelectorAll("[data-cam]")) b.addEventListener("click", () => brain.setView(b.dataset.cam));
+// view buttons: pressing one again (without moving the camera) shows the other side
+const VIEW_NAMES = { side: ["Side (right)", "Side (left)"], front: ["Front", "Back"], top: ["Top", "Bottom"] };
+for (const b of document.querySelectorAll("[data-cam]")) {
+  const kind = b.dataset.cam;
+  if (VIEW_NAMES[kind]) b.title = "Press again for the other side";
+  b.addEventListener("click", () => {
+    const flip = VIEW_NAMES[kind] && brain.atView(kind) ? !brain.view.flip : false;
+    brain.setView(kind, true, flip);
+    for (const o of document.querySelectorAll("[data-cam]")) {
+      const names = VIEW_NAMES[o.dataset.cam];
+      if (names) o.textContent = o === b ? names[flip ? 1 : 0] : names[0].replace(" (right)", "");
+    }
+  });
+}
 
 // quick navigation: jump buttons and a "go to" box (seconds, or m:ss, or h:mm:ss)
 for (const b of document.querySelectorAll("[data-step]")) {

@@ -171,6 +171,26 @@ function insideTester(pos, faces) {
   };
 }
 
+// shortest distance between segments p1-q1 and p2-q2
+function segmentDistance(p1, q1, p2, q2) {
+  const d1 = q1.clone().sub(p1), d2 = q2.clone().sub(p2), r = p1.clone().sub(p2);
+  const a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(r);
+  let s = 0, t = 0;
+  if (a < 1e-12 && e < 1e-12) return r.length();
+  if (a < 1e-12) t = Math.min(1, Math.max(0, f / e));
+  else {
+    const c = d1.dot(r);
+    if (e < 1e-12) s = Math.min(1, Math.max(0, -c / a));
+    else {
+      const b = d1.dot(d2), den = a * e - b * b;
+      s = den > 1e-12 ? Math.min(1, Math.max(0, (b * f - c * e) / den)) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) { t = 0; s = Math.min(1, Math.max(0, -c / a)); } else if (t > 1) { t = 1; s = Math.min(1, Math.max(0, (b - c) / a)); }
+    }
+  }
+  return p1.clone().addScaledVector(d1, s).sub(p2.clone().addScaledVector(d2, t)).length();
+}
+
 // straight line through a probe's channels: position = a + b·v (least squares per axis)
 function fitLine(vs, pts) {
   const n = vs.length;
@@ -436,11 +456,24 @@ export class Brain3D {
       objs.push(label);
       this.probeGroup.add(...objs);
       this.probeObjects.set(p.id, objs);
-      this.probeAxes.set(p.id, { tip, top, dir });
+      this.probeAxes.set(p.id, { tip, top, dir, entry: entry.clone() });
     }
   }
 
   isOutside(i) { return !!this.chOutside?.[i]; }
+
+  // pairs of probes whose shanks (inside the brain) come closer than `limit` mm
+  probeClashes(limit = 0.15) {
+    const out = [];
+    const axes = [...(this.probeAxes || new Map()).entries()];
+    for (let a = 0; a < axes.length; a++) {
+      for (let b = a + 1; b < axes.length; b++) {
+        const d = segmentDistance(axes[a][1].tip, axes[a][1].entry, axes[b][1].tip, axes[b][1].entry);
+        if (d < limit) out.push({ a: axes[a][0], b: axes[b][0], dist: d });
+      }
+    }
+    return out;
+  }
 
   // {probes, channels, units}: ids not drawn in 3D
   setHidden(h) {
@@ -514,7 +547,9 @@ export class Brain3D {
   }
 
   // -------------------------------------------------------------- camera
-  setView(kind, animate = true) {
+  // flip = the opposite side (left instead of right, back instead of front, bottom instead of top)
+  setView(kind, animate = true, flip = false) {
+    this.view = { kind, flip };
     const target = new THREE.Vector3();
     if (this.probeAxes && this.probeAxes.size) {
       for (const a of this.probeAxes.values()) target.add(a.tip).add(a.top);
@@ -527,15 +562,17 @@ export class Brain3D {
     const d = fit * (this.camera.aspect < 1 ? 1.6 / this.camera.aspect : 1.25);
     if (kind !== "probe" && kind !== "iso") this.brainBox.getCenter(target);
     let pos, up = new THREE.Vector3(0, 1, 0);
-    if (kind === "top") { pos = target.clone().add(new THREE.Vector3(0, d, 0.001)); up = new THREE.Vector3(0, 0, -1); }
-    else if (kind === "side") pos = target.clone().add(new THREE.Vector3(d, 0, 0));
-    else if (kind === "front") pos = target.clone().add(new THREE.Vector3(0, 0, -d));
+    const sg = flip ? -1 : 1;
+    if (kind === "top") { pos = target.clone().add(new THREE.Vector3(0, sg * d, 0.001)); up = new THREE.Vector3(0, 0, -1); }
+    else if (kind === "side") pos = target.clone().add(new THREE.Vector3(sg * d, 0, 0));
+    else if (kind === "front") pos = target.clone().add(new THREE.Vector3(0, 0, -sg * d));
     else if (kind === "probe" && this.probeAxes?.size) {
       const sel = this.selected && this.meta ? this.meta.channels.probe_ids[this.chIndex.get([...this.selected][0])] : null;
       const a = this.probeAxes.get(sel) || this.probeAxes.values().next().value;
       target.copy(a.tip).lerp(a.top, 0.4);
       pos = a.top.clone().addScaledVector(a.dir, 3.5).add(new THREE.Vector3(0.6, 0, 0.6));
     } else pos = target.clone().add(new THREE.Vector3(0.55, 0.45, 0.7).normalize().multiplyScalar(d * 0.6));
+    this.view.pos = pos.clone();
     if (!animate) {
       this.camera.position.copy(pos); this.camera.up.copy(up); this.controls.target.copy(target); this.controls.update();
       return;
@@ -546,6 +583,12 @@ export class Brain3D {
       fromTarget: this.controls.target.clone(), toTarget: target,
       fromUp: this.camera.up.clone(), toUp: up,
     };
+  }
+
+  // still looking from where the last view button put the camera?
+  atView(kind) {
+    const v = this.view;
+    return !!v && v.kind === kind && !!v.pos && (this._tween || this.camera.position.distanceTo(v.pos) < 0.3);
   }
 
   cameraState() {
