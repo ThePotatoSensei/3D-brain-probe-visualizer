@@ -2,6 +2,7 @@
 // the size, download. Stored LFP opens instantly and works offline; the rest
 // keeps streaming from the Allen archive.
 
+import { track } from "./analytics.js";
 import { api } from "./api.js";
 import { fmtBytes, h, toast } from "./util.js";
 
@@ -218,6 +219,7 @@ export function lfpDownloadCard(ctx) {
     for (const p of plan.probes) if (state.probes.has(p.id)) channels[p.id] = channelsFor(p);
     try {
       const r = await api.downloadLfp(ctx.ds, ctx.sid, { ranges: ranges(), channels });
+      track("lfp-download", "Downloaded LFP to the device");
       job = { id: r.job_id, status: "running", done: 0, total: 1 };
       jobStart = Date.now();
       render();

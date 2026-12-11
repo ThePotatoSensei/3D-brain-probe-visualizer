@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import argparse
+import re
+import os
 import json
 import shutil
 import struct
@@ -202,17 +204,34 @@ def build_atlas(out: Path, cache: Path):
     (atlas / "index.json").write_text(json.dumps(index, indent=1))
 
 
+def add_goatcounter(out: Path, code: str):
+    """Put the GoatCounter script in the website's page (only when a site name is given)."""
+    if not code:
+        return
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,49}", code):
+        raise SystemExit(f"GoatCounter site name looks wrong: {code!r}")
+    page = out / "index.html"
+    tag = ('<script>window.goatcounter = { no_onload: true };</script>\n'
+           f'  <script data-goatcounter="https://{code}.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>\n')
+    html = page.read_text()
+    page.write_text(html.replace("</head>", f"  {tag}</head>", 1))
+    print(f"usage counting on: https://{code}.goatcounter.com")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="_site")
     ap.add_argument("--atlas", action="store_true", help="download Allen CCF meshes (needs internet)")
     ap.add_argument("--atlas-cache", default=".atlas-cache")
+    ap.add_argument("--goatcounter", default=os.environ.get("GOATCOUNTER_CODE", ""),
+                    help="GoatCounter site name: count visits on the website (default: $GOATCOUNTER_CODE, empty = off)")
     args = ap.parse_args()
     out = Path(args.out)
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(ROOT / "web", out)
     (out / ".nojekyll").write_text("")
+    add_goatcounter(out, args.goatcounter.strip())
     build_demo(out)
     if args.atlas:
         build_atlas(out, Path(args.atlas_cache))

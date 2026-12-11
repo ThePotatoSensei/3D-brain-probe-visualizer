@@ -34,6 +34,10 @@ jobs:
           key: allen-ccf2017-meshes-v1
 
       - name: Build site
+        # usage counting: set the repository variable GOATCOUNTER_CODE (Settings >
+        # Secrets and variables > Actions > Variables) to the GoatCounter site name
+        env:
+          GOATCOUNTER_CODE: ${{ vars.GOATCOUNTER_CODE }}
         run: python tools/build_site.py --out _site --atlas --atlas-cache .atlas-cache
 
       - name: Publish to gh-pages

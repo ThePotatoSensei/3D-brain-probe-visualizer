@@ -4,6 +4,7 @@ import { cssGradient, PROBE_COLORS } from "./colormaps.js";
 import { DataLoader } from "./data.js";
 import { downloadState, fetchPiece } from "./downloads.js";
 import { SettingsPanel } from "./settings.js";
+import { countVisit, track } from "./analytics.js";
 import { Sidebar } from "./sidebar.js";
 import { StimulusView } from "./stimulus.js";
 import { DEFAULT_SELECTION, DEFAULT_SETTINGS, selectedChannels, storage, store } from "./store.js";
@@ -53,6 +54,7 @@ window.addEventListener("error", (e) => noteError(e.message));
 window.addEventListener("unhandledrejection", (e) => noteError(String(e.reason?.message || e.reason)));
 
 async function copyDiagnostics() {
+  track("diagnostics", "Copied diagnostics");
   const s = store.get("session");
   const out = { page: location.href.split("?")[0], when: new Date().toISOString(), browser: navigator.userAgent, backend: await backendKind().catch(() => "?") };
   if (s) {
@@ -559,6 +561,7 @@ async function openSession(dataset, id, { keepView = false } = {}) {
     brain.setSession(meta);
   }
   store.set(patch);
+  track(`open-${dataset}`, `Opened a session (${dataset.replaceAll("_", " ")})`);
   if (same) brain.meta = meta;
   $("#session-title").textContent = meta.label;
   timeline.setOverview(overview);
@@ -655,6 +658,7 @@ function jump(dir) {
 
 // ------------------------------------------------------------------ presets
 function savePreset() {
+  track("preset-save", "Saved a preset");
   const s = store.get("session");
   const preset = {
     kind: "brainviz-preset", version: 1,
@@ -670,6 +674,7 @@ function savePreset() {
 }
 
 async function loadPreset(file) {
+  track("preset-load", "Loaded a preset");
   let p;
   try { p = JSON.parse(await file.text()); } catch { toast("That file is not valid JSON", "error"); return; }
   if (p.kind !== "brainviz-preset") { toast("That file is not a brainviz preset", "error"); return; }
@@ -878,7 +883,7 @@ document.addEventListener("keydown", (e) => {
     storage.set("tracesPos", pos);
   };
   setPos(storage.get("tracesPos", window.innerWidth > 1100 ? "right" : "below"));
-  btn.addEventListener("click", () => setPos(document.body.classList.contains("traces-below") ? "right" : "below"));
+  btn.addEventListener("click", () => { track("traces-moved", "Moved the traces panel"); setPos(document.body.classList.contains("traces-below") ? "right" : "below"); });
   for (const [k, v] of Object.entries(storage.get("tracesSize", {}))) document.documentElement.style.setProperty(k, v);
   let drag = false;
   split.addEventListener("pointerdown", (e) => { drag = true; split.setPointerCapture(e.pointerId); });
@@ -904,7 +909,10 @@ document.addEventListener("keydown", (e) => {
 {
   const b = $("#btn-spectro");
   const sync = () => b.classList.toggle("active", !!store.get("settings").rows.spectro);
-  b.addEventListener("click", () => store.setting("rows", { ...store.get("settings").rows, spectro: !store.get("settings").rows.spectro }));
+  b.addEventListener("click", () => {
+    if (!store.get("settings").rows.spectro) track("spectrogram", "Turned on the spectrogram");
+    store.setting("rows", { ...store.get("settings").rows, spectro: !store.get("settings").rows.spectro });
+  });
   store.on(["settings"], sync); sync();
 }
 
@@ -931,7 +939,10 @@ function updateStimulus() {
   }
   stimView.setTime(store.get("time"));
 }
-$("#btn-stim").addEventListener("click", () => store.setting("showStimulus", !store.get("settings").showStimulus));
+$("#btn-stim").addEventListener("click", () => {
+  if (!store.get("settings").showStimulus) track("stimulus-screen", "Turned on the stimulus screen");
+  store.setting("showStimulus", !store.get("settings").showStimulus);
+});
 store.on(["time", "session", "settings"], updateStimulus);
 
 // ------------------------------------------------------------------ start
@@ -965,3 +976,5 @@ start();
 
 // handy for debugging from the console
 window.brainviz = { store, brain, traces, timeline, loader };
+
+countVisit();

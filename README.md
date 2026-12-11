@@ -154,6 +154,10 @@ Planned next:
 
 Data and atlas: [Allen Institute for Brain Science](https://alleninstitute.org/), through the [AllenSDK](https://github.com/AllenInstitute/AllenSDK). 3D: [three.js](https://threejs.org/) (MIT). Plots: [uPlot](https://github.com/leeoniya/uPlot) (MIT).
 
+## Privacy and usage counting
+
+The website can count how much it is used with [GoatCounter](https://www.goatcounter.com), a privacy-friendly counter without cookies or personal identifiers. It counts one visit per page load and, at most once per visit, which features were used: opening a Visual Coding / Visual Behavior / demo session, downloading LFP, turning on the spectrogram or the stimulus screen, moving the traces, saving or loading a preset, copying diagnostics. It does not record which sessions, channels or times anyone looks at, and the data people download goes straight from DANDI to their device. Counting is on only when the repository variable `GOATCOUNTER_CODE` is set (Settings > Secrets and variables > Actions > Variables); local copies and the Python server never count anything.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). The bundled libraries in `web/vendor` keep their own licenses (three.js and uPlot: MIT; h5wasm: NIST software statement), included next to each one.
