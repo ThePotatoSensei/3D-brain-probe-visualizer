@@ -24,11 +24,19 @@
       <span class="logo" aria-hidden="true"></span>
       <span>Brain Probe Visualizer</span>
     </div>
-    <div class="seg" id="dataset-toggle" role="tablist" aria-label="Dataset"></div>
-    <div class="session-title" id="session-title">No session open</div>
+    <label class="ds-pick" title="Which public dataset to browse">
+      <span class="ds-label">Dataset</span>
+      <select id="dataset-select" aria-label="Dataset"></select>
+    </label>
+    <div class="session-title" id="session-title"><span class="st-main">No session open</span></div>
     <div class="top-actions">
-      <button class="btn ghost" id="btn-preset-save" title="Save the current view as a JSON preset">Save preset</button>
-      <label class="btn ghost" title="Load a JSON preset">Load preset<input type="file" id="preset-file" accept=".json,application/json" hidden></label>
+      <div class="menu-wrap">
+        <button class="btn ghost" id="btn-presets" aria-haspopup="menu" aria-expanded="false" title="Save or load a view (camera, channels, settings) as a file">Presets &#9662;</button>
+        <div class="menu" id="presets-menu" role="menu" hidden>
+          <button class="menu-item" role="menuitem" id="btn-preset-save">Save this view to a file</button>
+          <label class="menu-item" role="menuitem">Load a view from a file<input type="file" id="preset-file" accept=".json,application/json" hidden></label>
+        </div>
+      </div>
       <button class="btn" id="btn-settings" aria-expanded="false" aria-controls="settings">Settings</button>
     </div>
   </header>
@@ -49,15 +57,20 @@
 
     <main class="views">
       <section class="view3d" id="view3d">
-        <div class="overlay top-left" id="time-readout">t = 0.000 s</div>
-        <div class="overlay top-right cam-buttons">
-          <button class="btn small" id="btn-behav" title="Show / hide the mouse's pupil, running and licks">Behaviour</button>
-          <button class="btn small" id="btn-stim" title="Show / hide what was on the mouse's screen">Stimulus</button>
-          <button class="btn small" data-cam="iso">3D</button>
-          <button class="btn small" data-cam="top">Top</button>
-          <button class="btn small" data-cam="side">Side</button>
-          <button class="btn small" data-cam="front">Front</button>
-          <button class="btn small" data-cam="probe">Along probe</button>
+        <div class="overlay top-left view-bar" role="group" aria-label="Camera">
+          <span class="bar-label">View</span>
+          <div class="seg small">
+            <button data-cam="iso" class="active" title="Free 3D view (drag to turn, scroll to zoom)">3D</button>
+            <button data-cam="top">Top</button>
+            <button data-cam="side">Side</button>
+            <button data-cam="front">Front</button>
+            <button data-cam="probe" title="Look down the probe you clicked (or the first one)">Along probe</button>
+          </div>
+        </div>
+        <div class="overlay top-right view-bar" role="group" aria-label="Windows over the 3D view">
+          <span class="bar-label">Show</span>
+          <button class="toggle" id="btn-stim" title="Show / hide what was on the mouse's screen">Stimulus</button>
+          <button class="toggle" id="btn-behav" title="Show / hide the mouse's pupil, running and licks">Behaviour</button>
         </div>
         <div class="overlay bottom-left legend" id="legend"></div>
         <div class="overlay bottom-right probe-legend" id="probe-legend"></div>
@@ -116,7 +129,7 @@
         <button class="btn small" data-step="10" title="Forward 10 s">+10 s</button>
       </span>
       <button class="btn" id="btn-bookmark" title="Bookmark this moment (B)">+ Bookmark</button>
-      <span class="clock" id="clock">0.000 s</span>
+      <span class="clock-wrap"><span class="phase" id="phase-chip" hidden></span><span class="clock" id="clock">0.000 s</span></span>
     </div>
     <div class="timeline-wrap"><canvas id="timeline" aria-label="Session timeline: click or drag to move, scroll to zoom"></canvas></div>
   </footer>

@@ -5,7 +5,28 @@ import { api, supports } from "./api.js";
 import { lfpDownloadCard } from "./lfp-download.js";
 import { downloadState, fetchPiece } from "./downloads.js";
 import { DEFAULT_SELECTION, describeSelection, selectedChannels, store } from "./store.js";
+import { partInfo, projectOf, taskInfo } from "./tasks.js";
 import { $, $$, fmtBytes, fmtNum, fmtTime, h, toast } from "./util.js";
+
+// a foldable section that remembers whether it was open
+const FOLDS = (() => { try { return JSON.parse(localStorage.getItem("brainviz:folds") || "{}"); } catch { return {}; } })();
+function fold(key, title, body, { open = false, note = "", cls = "" } = {}) {
+  const d = h("details", { class: `fold ${cls}` }, h("summary", {}, title, note ? h("span", { class: "sum-note" }, note) : ""), h("div", { class: "fold-body" }, body));
+  d.open = FOLDS[key] ?? open;
+  d.addEventListener("toggle", () => { FOLDS[key] = d.open; try { localStorage.setItem("brainviz:folds", JSON.stringify(FOLDS)); } catch { /* ignore */ } });
+  return d;
+}
+
+// session parts for the list: neighbouring blocks with the same name joined
+function sessionParts(epochs) {
+  const out = [];
+  for (const e of epochs || []) {
+    const last = out[out.length - 1];
+    if (last && last.name === e.name && e.start - last.stop < 60) { last.stop = Math.max(last.stop, e.stop); last.n++; continue; }
+    out.push({ name: e.name, start: e.start, stop: e.stop, n: 1 });
+  }
+  return out;
+}
 
 export class Sidebar {
   constructor({ openSession, closeSession, seek, addBookmark, isOutside, toggleHidden }) {
@@ -25,10 +46,16 @@ export class Sidebar {
       tab.addEventListener("click", () => this.showTab(tab.dataset.tab));
     }
     store.on(["dataset", "datasets"], () => { this.selected = null; this.pieces = null; this.renderSessions(true); });
-    store.on(["session"], () => { this.renderSessions(); this.renderChannels(); this.renderBookmarks(); });
+    store.on(["session"], () => {
+      const o = store.get("session");
+      if (o && o.dataset === store.get("dataset") && this.selected !== o.id) { this.selected = o.id; this._loadPieces({ quiet: true }); }
+      this.renderSessions(); this.renderChannels(); this.renderBookmarks();
+    });
     store.on(["sel3d", "selTraces", "linkSelection", "editTarget"], () => this.renderChannels());
     store.on(["hidden3d"], () => this._refreshEyes());
     store.on(["bookmarks"], () => this.renderBookmarks());
+    let pending = false;
+    store.on(["time"], () => { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; this._markPart(); }); } });
     store.on(["downloads"], () => this._onDownloads());
   }
 
@@ -45,7 +72,10 @@ export class Sidebar {
     const ds = store.get("datasets").find((d) => d.key === dsKey);
     if (!ds) { el.replaceChildren(h("div", { class: "muted" }, "Loading…")); return; }
 
-    const head = [h("div", { class: "section-title" }, ds.label), h("p", { class: "muted" }, ds.description)];
+    const head = [
+      h("div", { class: "ds-head" }, h("b", {}, ds.label)),
+      fold("about-ds", "About this dataset", h("p", { class: "task-text" }, ds.description), { cls: "plain" }),
+    ];
     if (!ds.available) {
       el.replaceChildren(...head, h("div", { class: "notice error" }, ds.reason || "This dataset is not available."));
       return;
@@ -69,7 +99,9 @@ export class Sidebar {
     this._listEl = listEl;
     this._list = list;
     const detail = h("div", { id: "session-detail" });
-    el.replaceChildren(...head, detail, h("div", { class: "section-title" }, `${list.length} sessions`), search, h("div", { style: { height: "6px" } }), listEl);
+    el.replaceChildren(...head, detail,
+      h("div", { class: "list-head" }, h("div", { class: "section-title" }, `${list.length} sessions`)),
+      search, h("div", { style: { height: "6px" } }), listEl);
     this._renderList(listEl, list);
     this._renderDetail();
   }
@@ -118,9 +150,57 @@ export class Sidebar {
     if (!this.selected) { el.replaceChildren(); return; }
     const dsKey = store.get("dataset"), sid = this.selected;
     const s = (this.sessions.get(dsKey) || []).find((x) => x.id === sid);
-    const card = h("div", { class: "card" }, h("div", { class: "row between" }, h("b", {}, s?.label ?? sid)));
-    if (!this.pieces) { card.append(h("div", { class: "muted" }, "Loading files…")); el.replaceChildren(card); return; }
+    const open = store.get("session");
+    const isOpen = open && open.dataset === dsKey && open.id === sid;
+    const files = this._filesBody(dsKey, sid);
+    if (!isOpen) {
+      // chosen but not open yet (downloading): just its files
+      const card = h("div", { class: "card" }, h("b", {}, s?.label ?? sid), files);
+      el.replaceChildren(card);
+      return;
+    }
+    const m = open.meta;
+    const nGood = m.units.good ? m.units.good.filter(Boolean).length : null;
+    const sub = [`${m.probes.length} probe${m.probes.length === 1 ? "" : "s"}`, `${fmtNum(m.units.ids.length)} neurons${nGood != null ? ` (${fmtNum(nGood)} good)` : ""}`, fmtTime(m.duration)].join(" · ");
+    const task = taskInfo(dsKey, projectOf(m.label));
+    const parts = sessionParts(m.epochs);
+    const partsEl = h("div", { class: "parts" }, ...parts.slice(0, 60).map((p) => h("button", {
+      class: "part", "data-start": p.start, "data-stop": p.stop, title: `Go to ${fmtTime(p.start)}`,
+      onclick: () => this.seek(p.start + 0.01),
+    },
+    h("span", { class: "pt" }, `${fmtTime(p.start).replace(/\.\d+$/, "")}`),
+    h("span", {}, h("div", { class: "pn" }, p.name.replaceAll("_", " ") + (p.n > 1 ? ` ×${p.n}` : "")), partInfo(p.name) ? h("div", { class: "pd" }, partInfo(p.name)) : ""))));
+    const card = h("div", { class: "open-card" },
+      h("div", { class: "oc-title" }, m.label),
+      h("div", { class: "oc-sub" }, sub),
+      m.description && !/^data and metadata for an ecephys session$/i.test(m.description) ? h("div", { class: "oc-sub" }, m.description) : "",
+      task ? fold("task", "What the mouse does", [h("div", { class: "task-title" }, task.title), h("p", { class: "task-text" }, task.text)], { open: true, note: task.title.length < 30 ? task.title : "" }) : "",
+      parts.length ? fold("parts", "Parts of this session", partsEl, { open: true, note: `${parts.length}` }) : "",
+      fold("files", "Files on this device", files, { note: this.pieces ? this._filesNote() : "" }),
+    );
+    const failed = (this.pieces || []).some((p) => downloadState(dsKey, sid, p.key)?.status === "error");
+    if (failed) { const f = card.querySelector("details.fold:last-of-type"); if (f) f.open = true; }
+    el.replaceChildren(card);
+    this._markPart();
+    const lfpHolder = card.querySelector(".files-body");
+    if (lfpHolder) this._appendLfpCard(lfpHolder, dsKey, sid);
+  }
 
+  _filesNote() {
+    const p = this.pieces || [];
+    const ready = p.filter((x) => x.cached).length;
+    return `${ready} of ${p.length} ready`;
+  }
+
+  // highlight the part of the session that is on screen now
+  _markPart() {
+    const t = store.get("time");
+    for (const b of document.querySelectorAll("#session-detail .part")) b.classList.toggle("now", t >= +b.dataset.start && t < +b.dataset.stop);
+  }
+
+  _filesBody(dsKey, sid) {
+    const body = h("div", { class: "files-body" });
+    if (!this.pieces) { body.append(h("div", { class: "muted" }, "Loading files…")); return body; }
     const rows = this.pieces.map((p) => {
       const st = downloadState(dsKey, sid, p.key);
       let right;
@@ -136,16 +216,14 @@ export class Sidebar {
         h("label", {}, p.label, p.note ? h("div", { class: "muted", style: { fontSize: "11px" } }, p.note) : null, failed), right);
     });
     const missingLfp = this.pieces.filter((p) => p.kind === "lfp" && !p.cached && !downloadState(dsKey, sid, p.key));
-    card.append(
-      h("div", { class: "section-title" }, "Files"),
+    body.append(
       ...rows,
       h("p", { class: "muted", style: { fontSize: "11px", margin: "8px 0" } },
         "Clicking a session downloads its session file (spikes, running, pupil, stimuli) and opens it. Each probe's LFP downloads the first time you look at it. You can also get files here ahead of time."),
       ...(missingLfp.length > 1
         ? [h("button", { class: "btn small", onclick: () => this._get(dsKey, sid, missingLfp.map((p) => p.key)) }, `Download LFP for all ${missingLfp.length} probes`)]
         : []));
-    el.replaceChildren(card);
-    this._appendLfpCard(el, dsKey, sid);
+    return body;
   }
 
   // choose which LFP (probes, time, channels) to keep on this device; website only

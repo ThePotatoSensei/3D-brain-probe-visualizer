@@ -8,6 +8,7 @@ import { countVisit, track } from "./analytics.js";
 import { Sidebar } from "./sidebar.js";
 import { BehaviourView } from "./behaviour.js";
 import { StimulusView } from "./stimulus.js";
+import { partInfo } from "./tasks.js";
 import { DEFAULT_SELECTION, DEFAULT_SETTINGS, selectedChannels, storage, store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { PALETTE, TracePanel } from "./traces.js";
@@ -344,7 +345,7 @@ function updateTraceRows() {
     const sp = loader.traces?.spikes;
     const note = pb?.loading ? `Waiting for spike times (${Math.round((sp?.fraction || 0) * 100)}% downloaded)`
       : sp && !sp.complete && pb?.of && pb.n < pb.of ? `${pb.n} of ${pb.of} neurons so far (spikes downloading)` : undefined;
-    specs.push({ key: `pop-${area}`, kind: "pop", area, unit: "spikes/s", color: PALETTE[2 + (color++ % 2)], label: `${area} population firing rate (${n} neurons)`, note });
+    specs.push({ key: `pop-${area}`, kind: "pop", area, unit: "spikes/s", color: PALETTE[2 + (color++ % 2)], label: `${area} population firing rate (${n} neuron${n === 1 ? "" : "s"})`, note });
   }
   if (st.rows.running) specs.push({ key: "running", kind: "running", unit: "cm/s", color: PALETTE[4], label: "Running speed" });
   if (st.rows.pupil && meta.has_pupil) specs.push({ key: "pupil", kind: "pupil", unit: "px", color: PALETTE[5], label: "Pupil diameter" });
@@ -379,11 +380,17 @@ function requestData() {
     band: st.traceBand, goodOnly: st.goodOnly, playing, duration: s.meta.duration, width: $("#trace-rows").clientWidth || 800,
   });
   loader.ensureActivity({
-    time: store.get("time"), mode: st.glowMode, band: st.glowBand, goodOnly: st.goodOnly, bin: st.glowBin,
+    time: store.get("time"), mode: glowModeNow(), band: st.glowBand, goodOnly: st.goodOnly, bin: st.glowBin,
     spread: st.glowSpread, baseline: st.glowBaseline, nChannels: s.meta.channels.ids.length, nUnits: s.meta.units.ids.length,
     playing, duration: s.meta.duration,
     span: Math.min(60, Math.max(4, st.glowBin * 400, playing ? 10 * store.get("speed") : 4)),
   });
+}
+
+// LFP colouring only when the session has LFP; otherwise firing rate
+function glowModeNow() {
+  const s = store.get("session"), st = store.get("settings");
+  return st.glowMode === "lfp" && s?.meta.probes.some((p) => p.lfp) ? "lfp" : "spikes";
 }
 
 // ------------------------------------------------------------------ legend & labels
@@ -391,7 +398,7 @@ function renderLegend() {
   const st = store.get("settings"), a = loader.activity;
   const el = $("#legend");
   if (!store.get("session")) { el.replaceChildren(); return; }
-  const what = (st.glowMode === "spikes" ? "Firing rate near each channel" : `LFP ${st.glowBand} power`) + (st.glowBaseline ? " (above baseline)" : "");
+  const what = (glowModeNow() === "spikes" ? "Firing rate near each channel" : `LFP ${st.glowBand} power`) + (st.glowBaseline ? " (above baseline)" : "");
   const max = a ? a.ref / st.gain : null;
   const missing = a?.missing?.length ? h("div", { style: { color: "#ffb347", fontSize: "11px", marginTop: "4px" } },
     lfpLegendNote(a.missing)) : null;
@@ -431,7 +438,13 @@ function updateReadout() {
   const t = store.get("time");
   let epoch = "";
   if (s) epoch = s.meta.epochs.find((e) => t >= e.start && t < e.stop)?.name?.replaceAll("_", " ") || "";
-  $("#time-readout").textContent = s ? `t = ${t.toFixed(3)} s${epoch ? ` · ${epoch}` : ""}` : "";
+  const chip = $("#phase-chip");
+  chip.hidden = !epoch;
+  if (epoch && chip.textContent !== epoch) {
+    chip.textContent = epoch;
+    const what = partInfo(epoch);
+    chip.title = `Part of the session now: ${epoch}${what ? `\n${what}` : ""}\n(The Sessions tab lists all parts.)`;
+  }
   $("#clock").textContent = s ? `${fmtTime(t)} / ${fmtTime(s.meta.duration)}` : "";
 }
 
@@ -576,7 +589,7 @@ async function openSession(dataset, id, { keepView = false } = {}) {
   store.set(patch);
   track(`open-${dataset}`, `Opened a session (${dataset.replaceAll("_", " ")})`);
   if (same) brain.meta = meta;
-  $("#session-title").textContent = meta.label;
+  setSessionTitle(meta);
   timeline.setOverview(overview);
   renderProbeLegend();
   buildJumpKinds();
@@ -624,7 +637,7 @@ function closeSession() {
   brain.setMeshes([], dec);
   timeline.setOverview(null);
   $("#empty3d").hidden = false;
-  $("#session-title").textContent = "No session open";
+  setSessionTitle(null);
   renderProbeLegend();
   renderLegend();
   updateTraceRows();
@@ -778,30 +791,53 @@ function currentNotes() {
 
 store.on(["speed"], () => { $("#speed").value = String(store.get("speed")); });
 
+// dataset picker: one menu, grouped by who recorded the data
+const DS_GROUPS = [
+  ["Allen Institute", ["visual_coding", "visual_behavior", "functional_connectivity", "openscope"]],
+  ["Other labs", ["steinmetz", "ibl"]],
+  ["Offline", ["demo"]],
+];
 store.on(["datasets", "dataset"], () => {
-  const el = $("#dataset-toggle");
+  const sel = $("#dataset-select");
   const all = store.get("datasets"), cur = store.get("dataset");
-  const pickDs = (key) => { store.set({ dataset: key }); sidebar.showTab("sessions"); setSidebar(true); };
-  // the first three as buttons, the rest in a menu
-  const main = all.slice(0, 3), more = all.slice(3);
-  const parts = main.map((d) => {
-    const b = h("button", {
-      class: `${d.key === cur ? "active" : ""} ${d.available ? "" : "unavailable"}`,
-      role: "tab", title: d.available ? d.description : d.reason,
-    }, d.label);
-    b.addEventListener("click", () => pickDs(d.key));
-    return b;
-  });
-  if (more.length) {
-    const sel = h("select", { class: `more-ds${more.some((d) => d.key === cur) ? " active" : ""}`, title: "More datasets" },
-      h("option", { value: "" }, "More datasets…"),
-      ...more.map((d) => h("option", { value: d.key, selected: d.key === cur, title: d.available ? d.description : d.reason }, d.label)));
-    sel.addEventListener("change", () => { if (sel.value) pickDs(sel.value); });
-    parts.push(sel);
-  }
-  el.replaceChildren(...parts);
+  const opt = (d) => h("option", { value: d.key, selected: d.key === cur, title: d.available ? d.description : d.reason }, d.available ? d.label : `${d.label} (unavailable)`);
+  const used = new Set();
+  const groups = DS_GROUPS.map(([name, keys]) => {
+    const ds = keys.map((k) => all.find((d) => d.key === k)).filter(Boolean);
+    ds.forEach((d) => used.add(d.key));
+    return ds.length ? h("optgroup", { label: name }, ...ds.map(opt)) : null;
+  }).filter(Boolean);
+  const rest = all.filter((d) => !used.has(d.key));
+  sel.replaceChildren(...groups, ...(rest.length ? [h("optgroup", { label: "More" }, ...rest.map(opt))] : []));
+  sel.value = cur;
   storage.set("dataset", store.get("dataset"));
 });
+$("#dataset-select").addEventListener("change", (e) => { store.set({ dataset: e.target.value }); sidebar.showTab("sessions"); setSidebar(true); });
+
+function setSessionTitle(meta) {
+  const el = $("#session-title");
+  if (!meta) { el.replaceChildren(h("span", { class: "st-main" }, "No session open")); el.title = ""; return; }
+  const desc = meta.description && !/^data and metadata for an ecephys session$/i.test(meta.description) ? meta.description : "";
+  el.replaceChildren(h("span", { class: "st-main" }, meta.label), desc ? h("span", { class: "st-sub" }, desc) : "");
+  el.title = [meta.label, meta.description].filter(Boolean).join("\n");
+}
+
+// Presets menu (save / load a view)
+{
+  const btn = $("#btn-presets"), menu = $("#presets-menu");
+  const close = () => { menu.hidden = true; btn.setAttribute("aria-expanded", "false"); };
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!menu.hidden) { close(); return; }
+    const r = btn.getBoundingClientRect();
+    menu.style.top = `${r.bottom + 4}px`;
+    menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+    menu.hidden = false; btn.setAttribute("aria-expanded", "true");
+  });
+  document.addEventListener("click", (e) => { if (!menu.contains(e.target) || e.target.closest("#btn-preset-save")) close(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  $("#preset-file").addEventListener("change", close);
+}
 
 const saveSettings = debounce(() => storage.set("settings", store.get("settings")), 400);
 
@@ -852,6 +888,7 @@ for (const b of document.querySelectorAll("[data-cam]")) {
   b.addEventListener("click", () => {
     const flip = VIEW_NAMES[kind] && brain.atView(kind) ? !brain.view.flip : false;
     brain.setView(kind, true, flip);
+    for (const o of document.querySelectorAll("[data-cam]")) o.classList.toggle("active", o === b);
     for (const o of document.querySelectorAll("[data-cam]")) {
       const names = VIEW_NAMES[o.dataset.cam];
       if (names) o.textContent = o === b ? names[flip ? 1 : 0] : names[0].replace(" (right)", "");

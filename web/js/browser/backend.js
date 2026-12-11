@@ -96,6 +96,12 @@ async function loadRecord(ds, sid) {
   try { text = await store.call("getText", { dir: dirOf(ds, sid), name: "session.json" }); } catch { /* none */ }
   if (!text) return null;
   const rec = JSON.parse(text);
+  if (rec.path && ds !== "demo") { // records saved by older versions had long labels
+    const project = (String(rec.label || "").match(/^([^·]+?) · Mouse /) || [])[1] || "";
+    const sub = rec.path.split("/")[0].replace(/^sub-/, "");
+    rec.description = rec.description ?? rec.info?.description ?? "";
+    rec.label = sessionLabel({ path: rec.path, project }, sub);
+  }
   memoryRecords.set(key, rec);
   return rec;
 }
@@ -135,6 +141,22 @@ async function listAssets(dandiset) {
   localSet(cacheKey, { at: Date.now(), assets });
   return assets;
 }
+
+// short name of a session from its file name: a date (2017-11-01), the start of an
+// IBL id (6713a4a7) or an Allen session number
+function sessionTag(path) {
+  const m = path.split("/").pop().match(/ses-([^_.]+)/);
+  if (!m) return "";
+  const v = m[1];
+  const d = v.match(/^(\d{4})(\d{2})(\d{2})T/) || v.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (d) return `${d[1]}-${d[2]}-${d[3]}`;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v)) return v.slice(0, 8);
+  return v.slice(0, 20);
+}
+const sessionLabel = (s, sub) => {
+  const tag = sessionTag(s.path);
+  return `${s.project ? `${s.project} · ` : ""}Mouse ${sub}${tag ? ` · ${tag}` : ""}`;
+};
 
 const isProbeFile = (path) => /_probe-\d+/.test(path) || /lfp/i.test(path.split("/").pop());
 
@@ -387,7 +409,7 @@ async function downloadDandi(ds, sid, progress) {
     const sub = s.folder.replace(/^sub-/, "");
     const record = {
       dataset: ds, id: sid,
-      label: `${s.project ? `${s.project} · ` : ""}Mouse ${sub} · ${info.description || s.path.split("/").pop()}`.slice(0, 120),
+      label: sessionLabel(s, sub), description: info.description || "",
       info, probes, sessionUrl: url, path: s.path, size: s.size,
     };
     // typed arrays -> plain arrays for JSON
@@ -497,7 +519,7 @@ export const browserApi = {
         const sub = s.folder.replace(/^sub-/, "");
         return {
           id: s.id,
-          label: known?.label || `${s.project ? `${s.project} · ` : ""}Mouse ${sub}${s.nSessionsInFolder > 1 ? ` · ${s.path.split("/").pop().replace(/^sub-[^_]+_/, "").replace(/\.nwb$/, "")}` : ""}`,
+          label: sessionLabel(s, sub),
           session_type: "",
           genotype: sizeText(s, known),
           areas: known?.areas || [],

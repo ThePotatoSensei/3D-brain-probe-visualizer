@@ -16,6 +16,7 @@ export class BrowserSession {
     this.dataset = record.dataset;
     this.id = String(record.id);
     this.label = record.label;
+    this.description = record.description || record.info?.description || "";
     this.svc = services;
     const info = record.info;
 
@@ -117,7 +118,7 @@ export class BrowserSession {
     for (const p of this.probes) lfpCh[p.id] = p.lfp ? (this.svc.knownLfpIds?.(p.id) || null) : null;
     const nullIfNaN = (v) => (Number.isFinite(v) ? v : null);
     return {
-      dataset: this.dataset, session_id: this.id, label: this.label, duration: this.duration,
+      dataset: this.dataset, session_id: this.id, label: this.label, description: this.description, duration: this.duration,
       probes: this.probes.map((p) => ({ ...p, lfp_fs: 1250, lfp_channels: lfpCh[p.id] })),
       channels: {
         ids: ch.ids, probe_ids: ch.probe_ids, ap: ch.ap.map(nullIfNaN), dv: ch.dv.map(nullIfNaN), lr: ch.lr.map(nullIfNaN),
