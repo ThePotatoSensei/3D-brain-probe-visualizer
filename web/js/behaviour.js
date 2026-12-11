@@ -105,6 +105,7 @@ export class BehaviourView {
     else parts.push("no eye tracking");
     parts.push(Number.isFinite(speed) ? `run ${speed.toFixed(1)} cm/s` : "run –");
     this.caption.textContent = parts.join(" · ");
+    this.canvas.title = `Bar: running speed (up = forward, down = backward). Grey line: 0. Red dotted line: ${runMax} cm/s, above it the mouse counts as running.`;
     this.caption.title = range ? `Pupil size of this session: ${range[0].toFixed(1)} (small) to ${range[1].toFixed(1)} (large); the drawing is scaled to that range.` : "";
   }
 }

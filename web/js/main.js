@@ -240,6 +240,12 @@ function showTooltip(hit, e) {
 // Channel rows in the trace panel: [{id, lfpId}], one row per selected channel.
 // lfpId is the channel whose LFP is drawn (the nearest recorded one when this
 // channel has no LFP of its own).
+let unitIdx = { meta: null, map: null };
+function unitIndexOf(meta) {
+  if (unitIdx.meta !== meta) unitIdx = { meta, map: new Map(meta.units.ids.map((u, k) => [u, k])) };
+  return unitIdx.map;
+}
+
 // neurons near each channel (same ±2 channels as the trace rasters): {good, all}
 let nearCache = { key: null, map: null };
 function neuronsNear(meta) {
@@ -354,7 +360,16 @@ function updateTraceRows() {
     const sp = st.rows.channelSpikes ? loader.traces?.chSpikes?.get(id) : null;
     const nU = sp ? sp.unitIds.length : null;
     const span = loader.traces ? loader.traces.t1 - loader.traces.t0 : 0;
-    const rate = sp && nU && span > 0 && !sp.loading ? ` (${fmtNum(sp.times.length / span / nU)} spikes/s each)` : "";
+    // average over the whole session (a short window often holds no spike of a slow neuron),
+    // and how many spikes are on screen
+    let rate = "";
+    if (sp && nU && !sp.loading) {
+      const uIdx = unitIndexOf(meta);
+      const rs = sp.unitIds.map((u) => meta.units.mean_rate?.[uIdx.get(u)]).filter(Number.isFinite);
+      const avg = rs.length ? rs.reduce((a, b) => a + b, 0) / rs.length : null;
+      const inView = sp.times.length;
+      rate = avg != null ? ` (avg ${fmtNum(avg)} spikes/s${nU > 1 ? " each" : ""}; ${inView} spike${inView === 1 ? "" : "s"} in view)` : span > 0 ? ` (${fmtNum(inView / span / nU)} spikes/s each in view)` : "";
+    }
     let none = "no neurons recorded here";
     if (nU === 0) {
       const e = neuronsNear(meta).get(id);
@@ -390,7 +405,8 @@ function updateTraceRows() {
       : sp && !sp.complete && pb?.of && pb.n < pb.of ? `${pb.n} of ${pb.of} neurons so far (spikes downloading)` : undefined;
     specs.push({ key: `pop-${area}`, kind: "pop", area, unit: "spikes/s", color: PALETTE[2 + (color++ % 2)], label: `${area} population firing rate (${n} neuron${n === 1 ? "" : "s"})`, note });
   }
-  if (st.rows.running) specs.push({ key: "running", kind: "running", unit: "cm/s", color: PALETTE[4], label: "Running speed" });
+  if (st.rows.running) specs.push({ key: "running", kind: "running", unit: "cm/s", color: PALETTE[4],
+    label: `Running speed · red dotted line: ${st.runThreshold} cm/s, above it the mouse counts as running (set in Settings)` });
   if (st.rows.pupil && meta.has_pupil) specs.push({ key: "pupil", kind: "pupil", unit: "px", color: PALETTE[5], label: "Pupil diameter" });
   if (st.rows.stimulus) specs.push({ key: "stimulus", kind: "stimulus", color: "#dde4ee", label: "Visual stimulation" });
   if (st.rows.events && (meta.events.licks || meta.events.rewards)) specs.push({ key: "events", kind: "events", color: "#dde4ee", label: "Task" });

@@ -89,6 +89,10 @@ async function saveRecord(rec) {
   localSet("sessions", reg);
 }
 
+// bump when the session-file reader learns something new: sessions read by an
+// older version are read again (only the small session part, not the spikes)
+const READER_VERSION = 3;
+
 async function loadRecord(ds, sid) {
   const key = `${ds}/${sid}`;
   if (memoryRecords.has(key)) return memoryRecords.get(key);
@@ -96,6 +100,7 @@ async function loadRecord(ds, sid) {
   try { text = await store.call("getText", { dir: dirOf(ds, sid), name: "session.json" }); } catch { /* none */ }
   if (!text) return null;
   const rec = JSON.parse(text);
+  if (ds !== "demo" && rec.reader !== READER_VERSION) return null;
   if (rec.path && ds !== "demo") { // records saved by older versions had long labels
     const project = (String(rec.label || "").match(/^([^·]+?) · Mouse /) || [])[1] || "";
     const sub = rec.path.split("/")[0].replace(/^sub-/, "");
@@ -409,7 +414,7 @@ async function downloadDandi(ds, sid, progress) {
     const sub = s.folder.replace(/^sub-/, "");
     const record = {
       dataset: ds, id: sid,
-      label: sessionLabel(s, sub), description: info.description || "",
+      label: sessionLabel(s, sub), description: info.description || "", reader: READER_VERSION,
       info, probes, sessionUrl: url, path: s.path, size: s.size,
     };
     // typed arrays -> plain arrays for JSON
