@@ -153,3 +153,7 @@ Planned next:
 ## Credits
 
 Data and atlas: [Allen Institute for Brain Science](https://alleninstitute.org/), through the [AllenSDK](https://github.com/AllenInstitute/AllenSDK). 3D: [three.js](https://threejs.org/) (MIT). Plots: [uPlot](https://github.com/leeoniya/uPlot) (MIT).
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bundled libraries in `web/vendor` keep their own licenses (three.js and uPlot: MIT; h5wasm: NIST software statement), included next to each one.
