@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DANDI streaming test · Brain Probe Visualizer</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root { --bg: #0b0e14; --panel: #121722; --line: #243044; --text: #dde4ee; --muted: #8693a6; --accent: #4cc2ff; --ok: #5fd38d; --bad: #ff6b6b; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+    main { max-width: 980px; margin: 0 auto; padding: 24px 20px 60px; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    p { color: var(--muted); margin: 6px 0 14px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin: 14px 0; }
+    label { display: block; color: var(--muted); font-size: 12px; margin: 8px 0 3px; }
+    input, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+    .row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+    .row > * { flex: 1; min-width: 140px; }
+    button { background: #1d4f73; color: var(--text); border: 1px solid #2a6b99; border-radius: 6px; padding: 7px 14px; font: inherit; cursor: pointer; flex: none; }
+    button:disabled { opacity: .5; cursor: default; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 500; }
+    td.num { font-family: ui-monospace, monospace; white-space: nowrap; }
+    .ok { color: var(--ok); } .bad { color: var(--bad); } .muted { color: var(--muted); }
+    .files { max-height: 260px; overflow: auto; font-size: 13px; }
+    .files label { display: flex; gap: 8px; color: var(--text); font-size: 13px; margin: 2px 0; }
+    .files input { width: auto; }
+    #log { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); white-space: pre-wrap; max-height: 180px; overflow: auto; }
+    .verdict { font-size: 15px; }
+    .table-wrap { overflow-x: auto; }
+    td:last-child { min-width: 220px; word-break: break-word; }
+    @media (max-width: 700px) { main { padding: 14px 10px 40px; } th, td { padding: 6px 5px; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Can the browser read Allen data straight from DANDI? <span class="muted" style="font-size:13px;font-weight:400">test page v4</span></h1>
+  <p>This page opens one Allen Neuropixels session stored on DANDI and reads pieces of it (spikes, channel positions, a few seconds of LFP) without downloading whole files. Each step shows how long it took and how much was downloaded. For spikes it compares two ways: looking up each neuron's window directly (A), or downloading all spike times once (B).</p>
+
+  <div class="card">
+    <div class="row">
+      <div><label for="dandiset">Dandiset</label>
+        <select id="dandiset">
+          <option value="000713">000713 · Visual Behavior – Neuropixels</option>
+          <option value="000022">000022 · Visual Coding – Neuropixels (functional connectivity)</option>
+        </select></div>
+      <div><label for="filter">Filter files (optional, e.g. a session id)</label><input id="filter" placeholder="leave empty to find Neuropixels sessions"></div>
+      <button id="list">Find sessions</button>
+    </div>
+    <label>Mouse (each has a session file with the spikes, and one LFP file per probe)</label>
+    <select id="session" disabled><option>Click “Find sessions”</option></select>
+    <div class="files" id="files"></div>
+    <details style="margin-top:10px"><summary class="muted">Or paste direct file URLs</summary>
+      <label for="url-session">Session file URL</label><input id="url-session" placeholder="https://…">
+      <label for="url-lfp">LFP file URL</label><input id="url-lfp" placeholder="https://…">
+    </details>
+    <div class="row" style="margin-top:8px">
+      <div><label for="t0">Start time (s)</label><input id="t0" type="number" value="600"></div>
+      <div><label for="dur">Window (s)</label><input id="dur" type="number" value="2" step="0.5"></div>
+      <div><label for="maxu">Neurons for option A</label><input id="maxu" type="number" value="20"></div>
+      <button id="run" disabled>Run test</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="table-wrap"><table>
+      <thead><tr><th>Step</th><th>Time</th><th>Requests</th><th>Downloaded</th><th>Details</th></tr></thead>
+      <tbody id="results"><tr><td colspan="5" class="muted">No results yet.</td></tr></tbody>
+    </table></div>
+    <p class="verdict" id="verdict"></p>
+  </div>
+  <div class="card"><div id="log">Log</div></div>
+</main>
+
+<script type="module">
+const API = "https://api.dandiarchive.org/api";
+const $ = (id) => document.getElementById(id);
+const fmtMB = (b) => b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`;
+const fmtSize = (b) => b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(0)} MB`;
+const log = (t) => { $("log").textContent += `\n${t}`; $("log").scrollTop = 1e9; };
+let sessions = new Map();
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText} for ${url}`);
+  return r.json();
+}
+
+$("list").onclick = async () => {
+  $("list").disabled = true;
+  sessions = new Map();
+  try {
+    const ds = $("dandiset").value;
+    const typed = $("filter").value.trim();
+    // Neuropixels recordings are the "ecephys" files; behaviour-only sessions are not
+    const tries = typed ? [typed] : ["ecephys", "probe", ""];
+    let r = null;
+    const t = performance.now();
+    for (const glob of tries) {
+      const url = `${API}/dandisets/${ds}/versions/draft/assets/?page_size=400${glob ? `&glob=*${encodeURIComponent(glob)}*` : ""}`;
+      log(`Listing files of dandiset ${ds}${glob ? ` matching "${glob}"` : ""}…`);
+      r = await getJSON(url);
+      if (r.results.length) break;
+    }
+    log(`${r.count} matching files, got ${r.results.length} in ${((performance.now() - t) / 1000).toFixed(1)} s`);
+    // DANDI names these files "ses-None", so group by mouse (the subject folder)
+    for (const a of r.results) {
+      const key = a.path.split("/")[0];
+      if (!sessions.has(key)) sessions.set(key, null); // folder listed when picked
+    }
+    const sel = $("session");
+    sel.replaceChildren(...[...sessions.keys()].map((k) => {
+      const o = document.createElement("option");
+      o.value = k; o.textContent = `mouse ${k.replace("sub-", "")}`;
+      return o;
+    }));
+    sel.disabled = false;
+    await showFiles();
+  } catch (e) {
+    log(`Listing failed: ${e.message}`);
+  } finally { $("list").disabled = false; }
+};
+
+$("session").onchange = () => showFiles().catch((e) => log(`Listing failed: ${e.message}`));
+
+async function showFiles() {
+  const key = $("session").value;
+  const ds = $("dandiset").value;
+  if (!sessions.get(key)) {
+    $("files").textContent = "Listing this mouse's files…";
+    const r = await getJSON(`${API}/dandisets/${ds}/versions/draft/assets/?page_size=200&glob=${encodeURIComponent(key)}/*`);
+    sessions.set(key, r.results);
+    log(`${key}: ${r.results.length} files`);
+  }
+  const files = sessions.get(key).slice().sort((a, b) => a.path.localeCompare(b.path));
+  const isLfp = (f) => /probe-|lfp/i.test(f.path);
+  // the spikes live in the big per-session file that is not a probe file
+  const sessionFile = files.filter((f) => !isLfp(f) && !/_image\.nwb$/.test(f.path)).sort((a, b) => b.size - a.size)[0];
+  const lfpFile = files.filter(isLfp).sort((a, b) => a.size - b.size)[0];
+  $("files").replaceChildren(...files.map((f) => {
+    const l = document.createElement("label");
+    const role = f === sessionFile ? "session" : f === lfpFile ? "lfp" : "";
+    l.innerHTML = `<span style="flex:1">${f.path.split("/").pop()}</span><span class="muted">${fmtSize(f.size)}</span>
+      <select data-asset="${f.asset_id}" style="width:120px"><option value="">–</option>
+      <option value="session" ${role === "session" ? "selected" : ""}>session file</option>
+      <option value="lfp" ${role === "lfp" ? "selected" : ""}>LFP file</option></select>`;
+    return l;
+  }));
+  $("run").disabled = !files.length;
+}
+
+async function s3Url(assetId) {
+  const meta = await getJSON(`${API}/assets/${assetId}/`);
+  return (meta.contentUrl || []).find((u) => u.includes("amazonaws.com")) || `${API}/assets/${assetId}/download/`;
+}
+
+$("run").onclick = async () => {
+  $("run").disabled = true;
+  $("results").replaceChildren();
+  $("verdict").textContent = "";
+  try {
+    let sessionUrl = $("url-session").value.trim(), lfpUrl = $("url-lfp").value.trim();
+    if (!sessionUrl && !lfpUrl) {
+      const picks = [...document.querySelectorAll("#files select")];
+      const s = picks.find((p) => p.value === "session"), l = picks.find((p) => p.value === "lfp");
+      if (s) sessionUrl = await s3Url(s.dataset.asset);
+      if (l) lfpUrl = await s3Url(l.dataset.asset);
+    }
+    if (!sessionUrl && !lfpUrl) throw new Error("Pick at least one file");
+    log(`Session file: ${sessionUrl || "–"}\nLFP file: ${lfpUrl || "–"}`);
+    runWorker({ sessionUrl, lfpUrl, t0: +$("t0").value, duration: +$("dur").value, maxUnits: +$("maxu").value });
+  } catch (e) {
+    log(`Error: ${e.message}`);
+    $("run").disabled = false;
+  }
+};
+
+function runWorker(params) {
+  const w = new Worker("worker.js?v=4");
+  const rows = new Map();
+  const tStart = performance.now();
+  w.onmessage = ({ data: m }) => {
+    if (m.type === "log" || m.type === "progress") log(m.text);
+    else if (m.type === "running") {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${m.name}</td><td class="num">running…</td><td class="num"></td><td class="num"></td><td class="muted"></td>`;
+      $("results").append(tr);
+      rows.set(m.name, tr);
+    } else if (m.type === "step") {
+      const tr = rows.get(m.name);
+      tr.children[1].textContent = `${(m.ms / 1000).toFixed(2)} s`;
+      tr.children[1].className = `num ${m.ok ? "" : "bad"}`;
+      tr.children[2].textContent = m.requests;
+      tr.children[3].textContent = fmtMB(m.bytes);
+      tr.children[4].textContent = m.detail || "";
+      if (!m.ok) tr.children[4].className = "bad";
+    } else if (m.type === "note") {
+      log(`${m.name}: ${m.text}`);
+    } else if (m.type === "done" || m.type === "error") {
+      const secs = (performance.now() - tStart) / 1000;
+      if (m.type === "error") { log(`Error: ${m.text}`); $("verdict").innerHTML = `<span class="bad">Stopped with an error:</span> ${m.text}`; }
+      else $("verdict").innerHTML = `<span class="ok">Finished</span> in ${secs.toFixed(1)} s · ${m.requests} requests · ${fmtMB(m.bytes)} downloaded in total.`;
+      $("run").disabled = false;
+      w.terminate();
+    }
+  };
+  w.onerror = (e) => { log(`Worker error: ${e.message}`); $("run").disabled = false; };
+  w.postMessage({ type: "run", ...params });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,967 @@
+import { api, ApiError, backendKind, dec } from "./api.js";
+import { Brain3D, fromScene } from "./brain3d.js";
+import { cssGradient, PROBE_COLORS } from "./colormaps.js";
+import { DataLoader } from "./data.js";
+import { downloadState, fetchPiece } from "./downloads.js";
+import { SettingsPanel } from "./settings.js";
+import { Sidebar } from "./sidebar.js";
+import { StimulusView } from "./stimulus.js";
+import { DEFAULT_SELECTION, DEFAULT_SETTINGS, selectedChannels, storage, store } from "./store.js";
+import { Timeline } from "./timeline.js";
+import { PALETTE, TracePanel } from "./traces.js";
+import { $, debounce, downloadJSON, fmtBytes, fmtNum, fmtTime, h, toast } from "./util.js";
+
+// ------------------------------------------------------------------ views
+const tooltip = $("#tooltip");
+const brain = new Brain3D($("#view3d"), {
+  onPick: (hit, e) => showPickMenu(hit, e),
+  onHover: (hit, e) => showTooltip(hit, e),
+});
+const traces = new TracePanel($("#trace-rows"), {
+  ruler: $("#trace-ruler"),
+  onSeek: (t) => seek(t, { pause: true }),
+  onZoom: (k) => store.setting("traceWindow", Math.min(60, Math.max(0.25, +(store.get("settings").traceWindow * k).toFixed(2)))),
+});
+const timeline = new Timeline($("#timeline"), {
+  onSeek: (t) => seek(t, { pause: true }),
+  onBookmarkClick: (b) => seek(b.t, { pause: true }),
+});
+const loader = new DataLoader({
+  onTraces: (buf) => { traces.setBuffer(buf); updateTraceRows(); autoFetchLfp(buf.missing); },
+  onActivity: (act) => { brain.setActivity(act); renderLegend(); autoFetchLfp(act.missing); maybeRefreshOverview(act.spikes); },
+  onError: (e) => { noteError(`data: ${e.message}`); toast(`Loading data failed: ${e.message}`, "error"); },
+});
+const sidebar = new Sidebar({
+  openSession: (ds, id, opts) => openSession(ds, id, opts),
+  closeSession: () => closeSession(),
+  seek: (t) => seek(t, { pause: true }),
+  addBookmark: (label) => addBookmark(label),
+  isOutside: (i) => brain.isOutside(i),
+  toggleHidden: (kind, ids, hide) => toggleHidden(kind, ids, hide),
+});
+const settingsPanel = new SettingsPanel({
+  getAreas: () => brain.areaMeshes(),
+  onPresetSave: () => savePreset(),
+  onPresetLoad: () => $("#preset-file").click(),
+  onDiagnostics: () => copyDiagnostics(),
+});
+
+// ------------------------------------------------------------------ diagnostics
+const recentErrors = [];
+const noteError = (m) => { recentErrors.push(`${new Date().toISOString().slice(11, 19)} ${m}`); if (recentErrors.length > 20) recentErrors.shift(); };
+window.addEventListener("error", (e) => noteError(e.message));
+window.addEventListener("unhandledrejection", (e) => noteError(String(e.reason?.message || e.reason)));
+
+async function copyDiagnostics() {
+  const s = store.get("session");
+  const out = { page: location.href.split("?")[0], when: new Date().toISOString(), browser: navigator.userAgent, backend: await backendKind().catch(() => "?") };
+  if (s) {
+    const m = s.meta, ch = m.channels;
+    out.session = { dataset: s.dataset, id: s.id, label: m.label, duration: m.duration, time: store.get("time"), spikes: loader.activity?.spikes || null };
+    out.probes = m.probes.map((p) => {
+      const idx = ch.ids.map((_, i) => i).filter((i) => ch.probe_ids[i] === p.id);
+      const range = (a) => { const v = idx.map((i) => a?.[i]).filter((x) => Number.isFinite(x)); return v.length ? [Math.round(Math.min(...v)), Math.round(Math.max(...v)), v.length] : null; };
+      const ax = brain.probeAxes?.get(p.id);
+      const areas = {};
+      for (const i of idx) { const a = ch.areas[i] || "(none)"; areas[a] = (areas[a] || 0) + 1; }
+      return {
+        name: p.name, id: p.id, channels: idx.length, lfp: p.lfp, lfp_channels: p.lfp_channels?.length ?? null,
+        ap: range(ch.ap), dv: range(ch.dv), lr: range(ch.lr), vertical: range(ch.vertical),
+        fit: brain.probeFit?.get(p.id) || null, outside: idx.filter((i) => brain.isOutside(i)).length,
+        tip: ax && fromScene(ax.tip), entry: ax && fromScene(ax.entry), top: ax && fromScene(ax.top), areas,
+      };
+    });
+    // probes that meet: where, and the channels of each probe closest to that spot (raw Allen coordinates)
+    out.closeProbes = brain.probeClashes().map((c) => {
+      const near = (pid) => ch.ids.map((_, i) => i).filter((i) => ch.probe_ids[i] === pid)
+        .map((i) => ({ i, d: Math.hypot((ch.ap[i] ?? NaN) - c.at.ap, (ch.dv[i] ?? NaN) - c.at.dv, (ch.lr[i] ?? NaN) - c.at.lr) }))
+        .sort((x, y) => (Number.isFinite(x.d) ? x.d : 1e9) - (Number.isFinite(y.d) ? y.d : 1e9)).slice(0, 4)
+        .map(({ i, d }) => ({ id: ch.ids[i], depth: ch.depth_index[i], vertical: ch.vertical?.[i] ?? null, ap: ch.ap[i], dv: ch.dv[i], lr: ch.lr[i], area: ch.areas[i], um: Math.round(d) }));
+      return { a: c.a, b: c.b, um: Math.round(c.dist * 1000), at: c.at, channelsA: near(c.a), channelsB: near(c.b) };
+    });
+    const f = loader.fast, lb = loader.lfpBuf;
+    out.traces = {
+      window: traceWindow(), rows: traceChannels(),
+      spikes: f ? { t0: f.t0, t1: f.t1, channels: [...f.chSpikes].map(([c, v]) => ({ c, units: v.unitIds.length, spikes: v.times.length, first: v.times[0] ?? null, last: v.times[v.times.length - 1] ?? null, loading: v.loading })) } : null,
+      lfp: lb ? { t0: lb.t0, t1: lb.t1, channels: [...lb.lfp].map(([c, v]) => ({ c, from: v.source, samples: v.t.length })), missing: lb.missing } : null,
+      lfpPending: !!loader._lPending,
+    };
+    try { out.storage = await (await import("./browser/backend.js")).debugState(); } catch { /* server backend */ }
+  }
+  out.errors = recentErrors;
+  const text = JSON.stringify(out, null, 1);
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch { /* not allowed */ }
+  // also show it, in case copying is blocked
+  const box = h("textarea", { readonly: true, style: { width: "100%", height: "260px", fontFamily: "var(--mono)", fontSize: "11px" } });
+  box.value = text;
+  const dlg = h("div", { class: "card diag" },
+    h("div", { class: "row between" }, h("b", {}, copied ? "Diagnostics copied: paste them in the chat" : "Diagnostics: select all and copy"),
+      h("button", { class: "btn small ghost", onclick: () => dlg.remove() }, "Close")), box);
+  document.body.append(dlg);
+  box.select();
+}
+
+// ------------------------------------------------------------------ helpers
+function duration() { return store.get("session")?.meta.duration || 0; }
+
+function traceWindow() {
+  const w = store.get("settings").traceWindow, D = duration(), t = store.get("time");
+  if (!D) return [0, w];
+  const s = Math.max(0, Math.min(D - w, t - w / 2));
+  return [s, Math.min(D, s + w)];
+}
+
+function seek(t, { pause = false } = {}) {
+  const D = duration();
+  if (!D) return;
+  const patch = { time: Math.max(0, Math.min(D, t)) };
+  if (pause) patch.playing = false;
+  store.set(patch);
+}
+
+function pickChannel(id) {
+  const target = store.get("linkSelection") ? "both" : store.get("editTarget");
+  const keys = target === "both" ? ["sel3d", "selTraces"] : target === "3d" ? ["sel3d"] : ["selTraces"];
+  const patch = {};
+  const meta = store.get("session")?.meta;
+  for (const k of keys) {
+    const sel = store.get(k);
+    // start a custom set from nothing, so a click picks exactly that channel
+    const set = new Set(sel.mode === "custom" ? sel.custom : []);
+    set.has(id) ? set.delete(id) : set.add(id);
+    patch[k] = { ...sel, mode: "custom", custom: [...set] };
+  }
+  store.set(patch);
+  const i = meta.channels.ids.indexOf(id);
+  toast(`${patch[keys[0]].custom.includes(id) ? "Added" : "Removed"} channel #${meta.channels.depth_index[i]} (${meta.channels.areas[i] || "no area"})`);
+}
+
+// ------------------------------------------------------------------ show / hide in 3D
+const EMPTY_HIDDEN = { probes: [], channels: [], units: [] };
+
+function toggleHidden(kind, ids, hide) {
+  const cur = store.get("hidden3d");
+  const set = new Set(cur[kind]);
+  for (const id of [].concat(ids)) (hide ?? !set.has(id)) ? set.add(id) : set.delete(id);
+  store.set({ hidden3d: { ...cur, [kind]: [...set] } });
+}
+
+function inTraces(id) {
+  const s = store.get("session");
+  return !!s && selectedChannels(store.get("selTraces"), s.meta).includes(id) && store.get("selTraces").mode === "custom";
+}
+
+// tap / click on a dot: what it is, plus quick actions
+function showPickMenu(hit, e) {
+  const meta = store.get("session")?.meta;
+  const menu = $("#pick-menu");
+  tooltip.hidden = true;
+  if (!hit || !meta) { menu.hidden = true; return; }
+  const ch = meta.channels;
+  const chId = hit.kind === "unit" ? hit.channelId : hit.id;
+  const i = ch.ids.indexOf(chId);
+  const probe = meta.probes.find((p) => p.id === ch.probe_ids[i]);
+  const nUnits = meta.units.channel_ids.filter((c) => c === chId).length;
+  const close = () => { menu.hidden = true; };
+  const btn = (label, fn, cls = "btn small") => h("button", { class: cls, onclick: () => { fn(); close(); } }, label);
+  const traceBtn = btn(inTraces(chId) ? "Remove its traces" : "Show its traces", () => pickChannel(chId), "btn small primary");
+  const parts = [h("button", { class: "btn icon ghost close", title: "Close", onclick: close }, "✕")];
+  if (hit.kind === "unit") {
+    const u = meta.units, k = hit.index;
+    parts.push(
+      h("b", {}, `Neuron ${u.ids[k]}`),
+      h("div", { class: "muted" }, `${u.areas[k] || "no area"} · ${probe?.name} #${ch.depth_index[i]} · ${fmtNum(u.mean_rate[k])} spikes/s on average${u.good[k] ? "" : " · low quality"}`),
+      h("div", { class: "row wrap" }, traceBtn,
+        btn("Hide this neuron", () => toggleHidden("units", u.ids[k], true)),
+        btn("Hide its channel", () => toggleHidden("channels", chId, true))));
+  } else {
+    const v = brain.valueAt("channel", i);
+    parts.push(
+      h("b", {}, `${probe?.name ?? "probe"} · channel #${ch.depth_index[i]}`),
+      h("div", { class: "muted" }, `${ch.areas[i] || "no area"}${brain.isOutside(i) ? " · above the brain" : ""} · ${nUnits} neuron${nUnits === 1 ? "" : "s"}${v != null && Number.isFinite(v) ? ` · now ${fmtNum(v)} ${loader.activity?.label ?? ""}` : ""}`),
+      h("div", { class: "row wrap" }, traceBtn,
+        btn("Hide in 3D", () => toggleHidden("channels", chId, true)),
+        btn("Only this probe", () => store.set({ hidden3d: { ...store.get("hidden3d"), probes: meta.probes.map((p) => p.id).filter((id) => id !== probe?.id) } }))));
+  }
+  menu.replaceChildren(...parts);
+  menu.hidden = false;
+  const r = $("#view3d").getBoundingClientRect();
+  const w = Math.min(300, r.width - 16);
+  menu.style.width = `${w}px`;
+  menu.style.left = `${Math.max(8, Math.min(r.width - w - 8, e.clientX - r.left + 10))}px`;
+  menu.style.top = `${Math.max(8, Math.min(r.height - 150, e.clientY - r.top + 10))}px`;
+}
+
+function showTooltip(hit, e) {
+  if (!$("#pick-menu").hidden) { tooltip.hidden = true; return; }
+  const meta = store.get("session")?.meta;
+  if (!hit || !meta) { tooltip.hidden = true; return; }
+  const a = loader.activity;
+  let lines;
+  if (hit.kind === "channel") {
+    const ch = meta.channels, i = hit.index;
+    const probe = meta.probes.find((p) => p.id === ch.probe_ids[i]);
+    const v = brain.valueAt("channel", i);
+    lines = [
+      `<b>${probe?.name ?? "probe"} · channel #${ch.depth_index[i]}</b>`,
+      `${ch.areas[i] || "no area"} · id ${ch.ids[i]}`,
+      v != null && Number.isFinite(v) ? `${fmtNum(v)} ${a?.label ?? ""}` : "",
+      `<span class="muted">click for options</span>`,
+    ];
+  } else {
+    const u = meta.units, k = hit.index;
+    const v = brain.valueAt("unit", k);
+    lines = [
+      `<b>Neuron ${u.ids[k]}</b>`,
+      `${u.areas[k] || "no area"} · mean ${fmtNum(u.mean_rate[k])} spikes/s`,
+      v != null && Number.isFinite(v) ? `now ${fmtNum(v)} spikes/s` : "",
+      u.good[k] ? "quality ok" : `<span style="color:#ffb347">low quality</span>`,
+    ];
+  }
+  tooltip.innerHTML = lines.filter(Boolean).join("<br>");
+  const r = $("#view3d").getBoundingClientRect();
+  tooltip.style.left = `${e.clientX - r.left + 14}px`;
+  tooltip.style.top = `${e.clientY - r.top + 14}px`;
+  tooltip.hidden = false;
+}
+
+// ------------------------------------------------------------------ trace rows
+// Channel rows in the trace panel: [{id, lfpId}], one row per selected channel.
+// lfpId is the channel whose LFP is drawn (the nearest recorded one when this
+// channel has no LFP of its own).
+function traceChannels() {
+  const s = store.get("session");
+  const rows = store.get("settings").rows;
+  if (!s || !(rows.lfp || rows.channelSpikes)) return [];
+  const meta = s.meta, ch = meta.channels;
+  const index = new Map(ch.ids.map((id, i) => [id, i]));
+  // Allen LFP files keep only some sites: swap a channel without LFP for the
+  // nearest one on the same probe that has it
+  const lfpSets = new Map(meta.probes.map((p) => [p.id, p.lfp_channels ? new Set(p.lfp_channels) : null]));
+  const nearestWithLfp = (id) => {
+    const i = index.get(id);
+    const set = lfpSets.get(ch.probe_ids[i]);
+    if (!set || set.has(id)) return id;
+    let best = null, bd = Infinity;
+    for (const c of set) {
+      const j = index.get(c);
+      if (j === undefined) continue;
+      const d = Math.abs(ch.depth_index[j] - ch.depth_index[i]);
+      if (d < bd) { bd = d; best = c; }
+    }
+    return best;
+  };
+  // the default "all channels" selection is sampled down to a few LFP rows, so
+  // skip sites above the brain there; picked channels are always shown
+  const sel = store.get("selTraces");
+  let ids = [...new Set(selectedChannels(sel, meta).filter((id) => index.has(id)))]
+    .filter((id) => sel.mode === "custom" || sel.mode === "channel" || !brain.isOutside(index.get(id)));
+  const probeOrder = new Map(meta.probes.map((p, i) => [p.id, i]));
+  ids.sort((a, b) => {
+    const ia = index.get(a), ib = index.get(b);
+    return (probeOrder.get(ch.probe_ids[ia]) - probeOrder.get(ch.probe_ids[ib])) || (ch.depth_index[ib] - ch.depth_index[ia]);
+  });
+  const max = store.get("settings").maxLfpRows;
+  if (ids.length > max) {
+    const step = ids.length / max;
+    ids = Array.from({ length: max }, (_, k) => ids[Math.floor(k * step + step / 2)]);
+  }
+  return ids.map((id) => ({ id, lfpId: nearestWithLfp(id) }));
+}
+
+function popAreasForTraces() {
+  const s = store.get("session");
+  const st = store.get("settings");
+  if (!s || !st.rows.pop || !st.maxPopRows) return [];
+  const meta = s.meta, sel = store.get("selTraces");
+  const ua = meta.unit_areas;
+  const count = (a) => (st.goodOnly ? ua[a]?.good : ua[a]?.all) || 0;
+  let areas;
+  if (sel.mode === "area") areas = [sel.area];
+  else {
+    const ch = meta.channels, idx = new Map(ch.ids.map((id, i) => [id, i]));
+    const set = new Set(selectedChannels(sel, meta).map((id) => ch.areas[idx.get(id)]).filter(Boolean));
+    areas = [...set];
+  }
+  return areas.filter((a) => count(a) > 0).sort((a, b) => count(b) - count(a)).slice(0, st.maxPopRows);
+}
+
+function updateTraceRows() {
+  const s = store.get("session");
+  const st = store.get("settings");
+  if (!s) { traces.setRows([], st); return; }
+  const meta = s.meta, ch = meta.channels;
+  const index = new Map(ch.ids.map((id, i) => [id, i]));
+  const missing = new Map((loader.traces?.missing || []).flatMap((m) => m.channels.map((c) => [c, m])));
+  const specs = [];
+  let color = 0;
+  for (const { id, lfpId } of traceChannels()) {
+    const i = index.get(id);
+    const probe = meta.probes.find((p) => p.id === ch.probe_ids[i]);
+    const src = lfpId == null ? null : (loader.traces?.lfp.get(lfpId)?.source ?? lfpId);
+    const via = st.rows.lfp && src != null && src !== id && index.has(src) ? ` (LFP from #${ch.depth_index[index.get(src)]})` : "";
+    const sp = st.rows.channelSpikes ? loader.traces?.chSpikes?.get(id) : null;
+    const nU = sp ? sp.unitIds.length : null;
+    const span = loader.traces ? loader.traces.t1 - loader.traces.t0 : 0;
+    const rate = sp && nU && span > 0 && !sp.loading ? ` (${fmtNum(sp.times.length / span / nU)} spikes/s each)` : "";
+    const what = [st.rows.lfp ? "LFP" : null, nU != null ? (nU ? `${nU} neuron${nU === 1 ? "" : "s"}${rate}` : "no neurons here") : null].filter(Boolean).join(" + ");
+    const sg = lfpId != null ? loader.traces?.spectro?.get(lfpId) : null;
+    const [rw0, rw1] = traceWindow();
+    const nRip = st.rows.ripples && sg ? sg.ripples.filter((r) => r.peak >= rw0 && r.peak <= rw1).length : 0;
+    let note = st.rows.lfp && lfpId != null && missing.has(lfpId) ? lfpNote(missing.get(lfpId), probe?.name) : undefined;
+    const lb = loader.lfpBuf, [vw0, vw1] = traceWindow();
+    if (!note && st.rows.lfp && lfpId != null && loader.traces?.lfpLoading && !(lb && lb.t0 <= vw0 + 1e-6 && lb.t1 >= vw1 - 1e-6)) note = "Loading LFP…";
+    if (!note && sp?.loading) note = `Spike times still downloading (${Math.round((loader.traces?.spikes?.fraction || 0) * 100)}%)`;
+    if (!note && st.rows.lfp && lfpId == null) note = "No LFP recorded on this probe";
+    specs.push({
+      key: `ch-${id}`, kind: "lfp", channelId: id, lfpId: st.rows.lfp ? lfpId : null, unit: st.rows.lfp ? "mV" : undefined,
+      color: PALETTE[color++ % 2], spikes: !!st.rows.channelSpikes, nUnits: nU || 0,
+      label: `${ch.areas[i] || "–"} · ${probe?.name} #${ch.depth_index[i]}${brain.isOutside(i) ? " (above the brain)" : ""} · ${what || "–"}${via}${nRip ? ` · ${nRip} ripple${nRip === 1 ? "" : "s"}` : ""}`,
+      note, ripples: st.rows.ripples,
+    });
+    if (st.rows.spectro && sg) {
+      const rj = sg.rejected, why = rj && (rj.running || rj.broadband)
+        ? ` · not counted: ${[rj.running ? `${rj.running} while running` : null, rj.broadband ? `${rj.broadband} broadband (spikes)` : null].filter(Boolean).join(", ")}` : "";
+      specs.push({ key: `sg-${id}`, kind: "spectro", channelId: id, lfpId, color: "#aab4c4", ripples: st.rows.ripples,
+        label: `spectrogram · 2–300 Hz${st.rows.ripples ? ` · ripples: peak > 5 SD of ${sg.baselineS ?? "?"} s baseline, mouse below ${st.runThreshold} cm/s${why}` : ""}` });
+    }
+  }
+  for (const area of popAreasForTraces()) {
+    const n = st.goodOnly ? meta.unit_areas[area].good : meta.unit_areas[area].all;
+    const pb = loader.traces?.pop.get(area);
+    const sp = loader.traces?.spikes;
+    const note = pb?.loading ? `Waiting for spike times (${Math.round((sp?.fraction || 0) * 100)}% downloaded)`
+      : sp && !sp.complete && pb?.of && pb.n < pb.of ? `${pb.n} of ${pb.of} neurons so far (spikes downloading)` : undefined;
+    specs.push({ key: `pop-${area}`, kind: "pop", area, unit: "spikes/s", color: PALETTE[2 + (color++ % 2)], label: `${area} population firing rate (${n} neurons)`, note });
+  }
+  if (st.rows.running) specs.push({ key: "running", kind: "running", unit: "cm/s", color: PALETTE[4], label: "Running speed" });
+  if (st.rows.pupil && meta.has_pupil) specs.push({ key: "pupil", kind: "pupil", unit: "px", color: PALETTE[5], label: "Pupil diameter" });
+  if (st.rows.stimulus) specs.push({ key: "stimulus", kind: "stimulus", color: "#dde4ee", label: "Visual stimulation" });
+  if (st.rows.events && (meta.events.licks || meta.events.rewards)) specs.push({ key: "events", kind: "events", color: "#dde4ee", label: "Task" });
+  traces.setRows(specs, st);
+  brain.setTraceChannels(specs.filter((x) => x.kind === "lfp").map((x) => x.channelId));
+  const [w0, w1] = traceWindow();
+  traces.setWindow(w0, w1, store.get("time"));
+}
+
+function traceRequest() {
+  const rows = store.get("settings").rows;
+  const chans = traceChannels();
+  const lfp = rows.lfp ? [...new Set(chans.map((c) => c.lfpId).filter((x) => x != null))] : [];
+  return {
+    lfp,
+    spikeChannels: rows.channelSpikes ? chans.map((c) => c.id) : [],
+    // spectrogram + ripple detection for the first few channels (it costs a bit)
+    spectro: rows.spectro || rows.ripples ? lfp.slice(0, 6) : [],
+    runMax: store.get("settings").runThreshold,
+  };
+}
+
+function requestData() {
+  const s = store.get("session");
+  if (!s) return;
+  const st = store.get("settings");
+  const playing = store.get("playing");
+  loader.ensureTraces({
+    time: store.get("time"), window: traceWindow(), ...traceRequest(), areas: popAreasForTraces(),
+    band: st.traceBand, goodOnly: st.goodOnly, playing, duration: s.meta.duration, width: $("#trace-rows").clientWidth || 800,
+  });
+  loader.ensureActivity({
+    time: store.get("time"), mode: st.glowMode, band: st.glowBand, goodOnly: st.goodOnly, bin: st.glowBin,
+    spread: st.glowSpread, baseline: st.glowBaseline, nChannels: s.meta.channels.ids.length, nUnits: s.meta.units.ids.length,
+    playing, duration: s.meta.duration,
+    span: Math.min(60, Math.max(4, st.glowBin * 400, playing ? 10 * store.get("speed") : 4)),
+  });
+}
+
+// ------------------------------------------------------------------ legend & labels
+function renderLegend() {
+  const st = store.get("settings"), a = loader.activity;
+  const el = $("#legend");
+  if (!store.get("session")) { el.replaceChildren(); return; }
+  const what = (st.glowMode === "spikes" ? "Firing rate near each channel" : `LFP ${st.glowBand} power`) + (st.glowBaseline ? " (above baseline)" : "");
+  const max = a ? a.ref / st.gain : null;
+  const missing = a?.missing?.length ? h("div", { style: { color: "#ffb347", fontSize: "11px", marginTop: "4px" } },
+    lfpLegendNote(a.missing)) : null;
+  const sp = a?.spikes && !a.spikes.complete ? h("div", { style: { color: "#4cc2ff", fontSize: "11px", marginTop: "4px" } }, spikesNote(a.spikes)) : null;
+  el.replaceChildren(...[
+    h("div", {}, what),
+    h("div", { class: "bar", style: { background: cssGradient(st.colormap) } }),
+    h("div", { class: "ticks" }, h("span", {}, "0"), h("span", {}, max ? `${fmtNum(max)} ${a.label}` : "…")),
+    missing, sp].filter(Boolean));
+}
+
+// probe list in the 3D view: eye to hide a probe, warning when two shanks run into each other
+function renderProbeLegend() {
+  const s = store.get("session");
+  const el = $("#probe-legend");
+  if (!s) { el.replaceChildren(); el.hidden = true; return; }
+  el.hidden = false;
+  const hidden = new Set(store.get("hidden3d")?.probes || []);
+  const name = (id) => s.meta.probes.find((p) => p.id === id)?.name;
+  const clashes = brain.probeClashes();
+  el.replaceChildren(...s.meta.probes.map((p, i) => {
+    const off = hidden.has(p.id);
+    const eye = h("button", { class: `eye${off ? " off" : ""}`, title: off ? `Show ${p.name}` : `Hide ${p.name}` }, "👁");
+    eye.addEventListener("click", () => toggleHidden("probes", p.id, !off));
+    const mine = clashes.filter((c) => c.a === p.id || c.b === p.id);
+    const warn = mine.length ? h("span", {
+      class: "warn", title: mine.map((c) => `Passes ${Math.round(c.dist * 1000)} µm from ${name(c.a === p.id ? c.b : c.a)} (at AP ${c.at.ap}, DV ${c.at.dv}, LR ${c.at.lr} µm) in the Allen positions. Shanks are 70 µm wide, so the two would touch: one of the two placements is probably off`).join("\n"),
+    }, "⚠") : null;
+    return h("div", { class: off ? "off" : "" }, eye, h("span", { class: "name" }, p.name), warn,
+      h("span", { class: "muted" }, p.lfp ? "LFP" : "no LFP"),
+      h("span", { class: "swatch", style: { background: PROBE_COLORS[i % PROBE_COLORS.length] } }));
+  }));
+}
+
+function updateReadout() {
+  const s = store.get("session");
+  const t = store.get("time");
+  let epoch = "";
+  if (s) epoch = s.meta.epochs.find((e) => t >= e.start && t < e.stop)?.name?.replaceAll("_", " ") || "";
+  $("#time-readout").textContent = s ? `t = ${t.toFixed(3)} s${epoch ? ` · ${epoch}` : ""}` : "";
+  $("#clock").textContent = s ? `${fmtTime(t)} / ${fmtTime(s.meta.duration)}` : "";
+}
+
+// ------------------------------------------------------------------ session
+// ------------------------------------------------------------------ downloads on demand
+let pendingOpen = null;
+let loadingFor = null;
+
+function showLoading(dataset, id) {
+  loadingFor = { dataset, id };
+  $("#empty3d").hidden = true;
+  renderLoading();
+}
+
+function hideLoading() {
+  loadingFor = null;
+  if (!store.get("session")) $("#empty3d").hidden = false;
+  renderLoading();
+}
+
+function renderLoading() {
+  const el = $("#loading");
+  if (!loadingFor) { el.hidden = true; return; }
+  const st = downloadState(loadingFor.dataset, loadingFor.id, "session");
+  const label = loadingFor.dataset === "demo" ? "demo session" : `session ${loadingFor.id}`;
+  el.hidden = false;
+  el.replaceChildren(
+    h("b", {}, `Downloading ${label}…`),
+    h("div", { class: "muted" }, st?.bytes ? `${fmtBytes(st.bytes)} so far` : "Starting"),
+    h("div", { class: "progress indeterminate" }, h("div", {})),
+    h("div", { class: "muted", style: { fontSize: "11px" } }, "It opens by itself when ready. Only the first time is slow; after that it is stored on your computer."));
+}
+
+function probeOfPiece(piece) {
+  const meta = store.get("session")?.meta;
+  const pid = +String(piece).replace("lfp_", "");
+  return meta?.probes.find((p) => p.id === pid)?.name || "this probe";
+}
+
+function lfpNote(m, probeName) {
+  if (m.permanent) return m.message;
+  const s = store.get("session");
+  const st = s && downloadState(s.dataset, s.id, m.piece);
+  if (st && st.status !== "error") return `Downloading LFP for ${probeName}… ${st.bytes ? fmtBytes(st.bytes) : ""}`;
+  if (st?.status === "error") return `LFP download failed: ${st.error}`;
+  if (!store.get("settings").autoLfp) return `LFP for ${probeName} is not downloaded (automatic LFP download is off in Settings)`;
+  return `Getting LFP for ${probeName}…`;
+}
+
+function lfpLegendNote(missing) {
+  const s = store.get("session");
+  const busy = missing.filter((m) => { const st = s && downloadState(s.dataset, s.id, m.piece); return st && st.status !== "error"; });
+  if (busy.length) return `Downloading LFP for ${busy.map((m) => probeOfPiece(m.piece)).join(", ")}…`;
+  return `No LFP yet for ${missing.map((m) => probeOfPiece(m.piece)).join(", ")}`;
+}
+
+// the timeline's firing-rate curve needs all spikes: reload it once they are in
+let overviewDone = false;
+function maybeRefreshOverview(spikes) {
+  const s = store.get("session");
+  if (!s || overviewDone || !spikes?.complete) return;
+  overviewDone = true;
+  api.overview(s.dataset, s.id).then((ov) => {
+    ["t", "running", "pop_rate"].forEach((k) => { ov[k] = dec(ov[k]); });
+    ov.events = Object.fromEntries(Object.entries(ov.events || {}).map(([k, v]) => [k, dec(v)]));
+    const cur = store.get("session");
+    if (cur && cur.dataset === s.dataset && cur.id === s.id) { cur.overview = ov; timeline.setOverview(ov); timeline.setState({ time: store.get("time"), window: traceWindow() }); }
+  }).catch(() => {});
+}
+
+function spikesNote(sp) {
+  if (!sp || sp.complete) return "";
+  return `Spike times downloading: ${Math.round((sp.fraction || 0) * 100)}%${sp.persistent === false ? " (kept for this visit only)" : ""}`;
+}
+
+function autoFetchLfp(missing) {
+  const s = store.get("session");
+  if (!s || !missing?.length || !store.get("settings").autoLfp) return;
+  for (const m of missing) {
+    if (!String(m.piece).startsWith("lfp_") || m.permanent) continue;
+    const st = downloadState(s.dataset, s.id, m.piece);
+    if (st) continue; // already running, or failed: do not retry in a loop
+    fetchPiece(s.dataset, s.id, m.piece)
+      .then(() => {
+        const cur = store.get("session");
+        if (cur && cur.dataset === s.dataset && cur.id === s.id) openSession(s.dataset, s.id, { keepView: true });
+        toast(`LFP for ${probeOfPiece(m.piece)} is ready`, "ok");
+      })
+      .catch((e) => toast(`LFP download failed: ${e.message}`, "error"));
+  }
+}
+
+async function openSession(dataset, id, { keepView = false } = {}) {
+  const want = `${dataset}/${id}`;
+  pendingOpen = want;
+  let meta, overview;
+  try {
+    [meta, overview] = await Promise.all([api.meta(dataset, id), api.overview(dataset, id)]);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && e.piece === "session") {
+      // not on this computer yet: download it, then open it by itself
+      showLoading(dataset, id);
+      try {
+        await fetchPiece(dataset, id, "session");
+      } catch (err) {
+        hideLoading();
+        toast(`Download failed: ${err.message}`, "error");
+        return;
+      }
+      hideLoading();
+      if (pendingOpen === want) return openSession(dataset, id, { keepView });
+      return;
+    }
+    toast(`Could not open session: ${e.message}`, "error");
+    return;
+  }
+  if (pendingOpen !== want) return; // the user picked another session meanwhile
+  ["t", "running", "pop_rate"].forEach((k) => { overview[k] = dec(overview[k]); });
+  overview.events = Object.fromEntries(Object.entries(overview.events || {}).map(([k, v]) => [k, dec(v)]));
+  const prev = store.get("session");
+  const same = keepView && prev && prev.dataset === dataset && prev.id === id;
+  loader.reset({ dataset, id });
+  overviewDone = false;
+  $("#empty3d").hidden = true;
+
+  const patch = { session: { dataset, id, meta, overview } };
+  if (!same) {
+    const firstStim = meta.epochs.find((e) => e.name !== "spontaneous");
+    patch.time = firstStim ? Math.min(meta.duration, firstStim.start + 2) : 0;
+    patch.playing = false;
+    patch.sel3d = { ...DEFAULT_SELECTION };
+    patch.selTraces = defaultTraceSelection(meta);
+    patch.bookmarks = storage.get(`bookmarks:${dataset}/${id}`, []);
+    patch.hidden3d = { ...EMPTY_HIDDEN, ...storage.get(`hidden:${dataset}/${id}`, {}) };
+    $("#pick-menu").hidden = true;
+    brain.setSession(meta);
+  }
+  store.set(patch);
+  if (same) brain.meta = meta;
+  $("#session-title").textContent = meta.label;
+  timeline.setOverview(overview);
+  renderProbeLegend();
+  buildJumpKinds();
+  storage.set("last", { dataset, id });
+  if (!same) {
+    try {
+      const r = await api.meshes(dataset, Object.keys(meta.areas));
+      brain.setMeshes(r.meshes, dec);
+      renderProbeLegend(); // overlap check needs the brain surface
+      if (r.missing.length && dataset !== "demo") {
+        const real = r.missing.filter((m) => !/no mesh/.test(m.reason));
+        if (real.length) toast(`Some brain meshes could not be loaded (${real.length}). They need internet the first time.`, "error");
+      }
+    } catch (e) {
+      toast(`Brain meshes failed to load: ${e.message}`, "error");
+    }
+  }
+  updateTraceRows();
+  requestData();
+  renderLegend();
+}
+
+function defaultTraceSelection(meta) {
+  // like the classic figure: two hippocampal channels (pyramidal layer and below) if CA1 is there
+  const ch = meta.channels;
+  const ca1 = ch.ids.map((id, i) => i).filter((i) => ch.areas[i] === "CA1");
+  if (ca1.length >= 2) {
+    const probe = ch.probe_ids[ca1[0]];
+    const same = ca1.filter((i) => ch.probe_ids[i] === probe).sort((a, b) => ch.depth_index[b] - ch.depth_index[a]);
+    const pyr = same[Math.floor(same.length * 0.3)];
+    const rad = same[Math.min(same.length - 1, Math.floor(same.length * 0.75))];
+    return { ...DEFAULT_SELECTION, mode: "custom", custom: [...new Set([ch.ids[pyr], ch.ids[rad]])] };
+  }
+  const first = meta.probes[0]?.id;
+  const idx = ch.ids.map((_, i) => i).filter((i) => ch.probe_ids[i] === first && ch.areas[i]);
+  const pick = [0.15, 0.45, 0.75].map((f) => ch.ids[idx[Math.floor(f * idx.length)]]).filter((x) => x != null);
+  return { ...DEFAULT_SELECTION, mode: "custom", custom: [...new Set(pick)] };
+}
+
+function closeSession() {
+  loader.reset(null);
+  store.set({ session: null, playing: false, bookmarks: [], hidden3d: EMPTY_HIDDEN });
+  $("#pick-menu").hidden = true;
+  brain.setSession(null);
+  brain.setMeshes([], dec);
+  timeline.setOverview(null);
+  $("#empty3d").hidden = false;
+  $("#session-title").textContent = "No session open";
+  renderProbeLegend();
+  renderLegend();
+  updateTraceRows();
+  updateReadout();
+}
+
+// ------------------------------------------------------------------ bookmarks & jumps
+function addBookmark(label = "") {
+  if (!store.get("session")) return;
+  const b = { id: Math.random().toString(36).slice(2, 9), t: store.get("time"), label };
+  store.set({ bookmarks: [...store.get("bookmarks"), b] });
+  toast(`Bookmarked ${fmtTime(b.t)}`);
+}
+
+const JUMP_LABELS = {
+  stimulus_onsets: "Stimulus onsets", image_changes: "Image changes", rewards: "Rewards", licks: "Licks",
+  epochs: "Stimulus blocks", bookmarks: "Bookmarks",
+};
+
+function buildJumpKinds() {
+  const s = store.get("session");
+  const sel = $("#jump-kind");
+  const kinds = s ? [...Object.keys(s.overview.events).filter((k) => s.overview.events[k]?.length), "epochs", "bookmarks"] : [];
+  sel.replaceChildren(...kinds.map((k) => h("option", { value: k, selected: store.get("jumpKind") === k }, JUMP_LABELS[k] || k)));
+  if (kinds.length && !kinds.includes(store.get("jumpKind"))) store.set({ jumpKind: kinds[0] });
+}
+
+function jump(dir) {
+  const s = store.get("session");
+  if (!s) return;
+  const kind = store.get("jumpKind");
+  let times;
+  if (kind === "epochs") times = s.meta.epochs.map((e) => e.start);
+  else if (kind === "bookmarks") times = store.get("bookmarks").map((b) => b.t).sort((a, b) => a - b);
+  else times = s.overview.events[kind] || [];
+  const t = store.get("time");
+  const eps = 1e-3;
+  let target = null;
+  if (dir > 0) { for (const x of times) if (x > t + eps) { target = x; break; } } else { for (let i = times.length - 1; i >= 0; i--) if (times[i] < t - eps) { target = times[i]; break; } }
+  if (target == null) { toast("No more events in that direction"); return; }
+  // land a little before the event so its response is visible
+  seek(kind === "bookmarks" || kind === "epochs" ? target : target - 0.15 * store.get("settings").traceWindow, { pause: true });
+}
+
+// ------------------------------------------------------------------ presets
+function savePreset() {
+  const s = store.get("session");
+  const preset = {
+    kind: "brainviz-preset", version: 1,
+    session: s ? { dataset: s.dataset, id: s.id } : null,
+    time: store.get("time"),
+    settings: store.get("settings"),
+    sel3d: store.get("sel3d"), selTraces: store.get("selTraces"),
+    linkSelection: store.get("linkSelection"), editTarget: store.get("editTarget"),
+    bookmarks: store.get("bookmarks"),
+    camera: brain.cameraState(),
+  };
+  downloadJSON(preset, `brainviz-preset${s ? `-${s.dataset}-${s.id}` : ""}.json`);
+}
+
+async function loadPreset(file) {
+  let p;
+  try { p = JSON.parse(await file.text()); } catch { toast("That file is not valid JSON", "error"); return; }
+  if (p.kind !== "brainviz-preset") { toast("That file is not a brainviz preset", "error"); return; }
+  const settings = { ...structuredClone(DEFAULT_SETTINGS), ...(p.settings || {}) };
+  settings.rows = { ...DEFAULT_SETTINGS.rows, ...(p.settings?.rows || {}) };
+  store.set({ settings });
+  if (p.session) {
+    const cur = store.get("session");
+    if (!cur || cur.dataset !== p.session.dataset || cur.id !== p.session.id) {
+      store.set({ dataset: p.session.dataset });
+      await openSession(p.session.dataset, p.session.id);
+      if (!store.get("session") || store.get("session").id !== p.session.id) return;
+    }
+  }
+  store.set({
+    sel3d: p.sel3d || { ...DEFAULT_SELECTION }, selTraces: p.selTraces || { ...DEFAULT_SELECTION },
+    linkSelection: !!p.linkSelection, editTarget: p.editTarget || "traces",
+    bookmarks: p.bookmarks || store.get("bookmarks"),
+  });
+  if (p.time != null) seek(p.time, { pause: true });
+  brain.setCameraState(p.camera);
+  toast("Preset loaded", "ok");
+}
+
+// ------------------------------------------------------------------ store wiring
+store.on(["time"], () => {
+  if (loader.traces?.spectro?.size) updateTraceRows();
+  const [w0, w1] = traceWindow();
+  brain.setTime(store.get("time"));
+  traces.setWindow(w0, w1, store.get("time"));
+  timeline.setState({ time: store.get("time"), window: [w0, w1] });
+  updateReadout();
+  requestData();
+});
+
+store.on(["settings"], (state) => {
+  brain.applySettings(state.settings);
+  renderProbeLegend();
+  updateTraceRows();
+  requestData();
+  renderLegend();
+  timeline.setState({ window: traceWindow() });
+  if (state.settings.scaleMode === "auto") traces.unlockScales();
+  saveSettings();
+});
+
+store.on(["sel3d", "session"], () => {
+  const s = store.get("session");
+  const sel = store.get("sel3d");
+  brain.setSelection(s && sel.mode !== "all" ? selectedChannels(sel, s.meta) : null);
+});
+
+store.on(["selTraces"], () => { updateTraceRows(); requestData(); });
+
+store.on(["hidden3d"], () => {
+  brain.setHidden(store.get("hidden3d"));
+  renderProbeLegend();
+  const s = store.get("session");
+  if (s) storage.set(`hidden:${s.dataset}/${s.id}`, store.get("hidden3d"));
+});
+
+store.on(["bookmarks"], () => {
+  const s = store.get("session");
+  timeline.setState({ bookmarks: store.get("bookmarks") });
+  if (s) storage.set(`bookmarks:${s.dataset}/${s.id}`, store.get("bookmarks"));
+});
+
+store.on(["playing"], () => {
+  $("#btn-play").innerHTML = store.get("playing") ? "&#10074;&#10074;" : "&#9654;";
+  requestData();
+});
+
+store.on(["downloads"], () => {
+  renderLoading();
+  traces.updateNotes(currentNotes());
+  renderLegend();
+});
+
+function currentNotes() {
+  const s = store.get("session");
+  if (!s || !loader.traces) return {};
+  const out = {};
+  for (const m of loader.traces.missing || []) {
+    for (const c of m.channels) out[`lfp-${c}`] = lfpNote(m, probeOfPiece(m.piece));
+  }
+  return out;
+}
+
+store.on(["speed"], () => { $("#speed").value = String(store.get("speed")); });
+
+store.on(["datasets", "dataset"], () => {
+  const el = $("#dataset-toggle");
+  el.replaceChildren(...store.get("datasets").map((d) => {
+    const b = h("button", {
+      class: `${d.key === store.get("dataset") ? "active" : ""} ${d.available ? "" : "unavailable"}`,
+      role: "tab", title: d.available ? d.description : d.reason,
+    }, d.label);
+    b.addEventListener("click", () => { store.set({ dataset: d.key }); sidebar.showTab("sessions"); setSidebar(true); });
+    return b;
+  }));
+  storage.set("dataset", store.get("dataset"));
+});
+
+const saveSettings = debounce(() => storage.set("settings", store.get("settings")), 400);
+
+// while spike times are still downloading, refresh what is on screen every 2 s
+let wasPartial = false;
+setInterval(() => {
+  if (!store.get("session")) return;
+  const partial = !!(loader.traces?.partial || loader.activity?.partial);
+  if (partial) requestData();
+  // keep the Sessions tab's spike progress current, and refresh it once when done
+  if ((partial || wasPartial) && sidebar.selected) sidebar._loadPieces({ quiet: true });
+  wasPartial = partial;
+}, 2000);
+
+// ------------------------------------------------------------------ playback loop
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (store.get("playing")) {
+    const D = duration();
+    let t = store.get("time") + dt * store.get("speed");
+    if (t >= D) { t = D; store.set({ playing: false }); }
+    store.set({ time: t });
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ------------------------------------------------------------------ controls
+$("#btn-play").addEventListener("click", () => {
+  if (!store.get("session")) return;
+  if (!store.get("playing") && store.get("time") >= duration()) store.set({ time: 0 });
+  store.set({ playing: !store.get("playing") });
+});
+$("#btn-prev").addEventListener("click", () => jump(-1));
+$("#btn-next").addEventListener("click", () => jump(1));
+$("#jump-kind").addEventListener("change", (e) => store.set({ jumpKind: e.target.value }));
+$("#speed").addEventListener("change", (e) => store.set({ speed: +e.target.value }));
+$("#btn-bookmark").addEventListener("click", () => addBookmark());
+$("#btn-preset-save").addEventListener("click", () => savePreset());
+$("#preset-file").addEventListener("change", (e) => { const f = e.target.files[0]; if (f) loadPreset(f); e.target.value = ""; });
+// view buttons: pressing one again (without moving the camera) shows the other side
+const VIEW_NAMES = { side: ["Side (right)", "Side (left)"], front: ["Front", "Back"], top: ["Top", "Bottom"] };
+for (const b of document.querySelectorAll("[data-cam]")) {
+  const kind = b.dataset.cam;
+  if (VIEW_NAMES[kind]) b.title = "Press again for the other side";
+  b.addEventListener("click", () => {
+    const flip = VIEW_NAMES[kind] && brain.atView(kind) ? !brain.view.flip : false;
+    brain.setView(kind, true, flip);
+    for (const o of document.querySelectorAll("[data-cam]")) {
+      const names = VIEW_NAMES[o.dataset.cam];
+      if (names) o.textContent = o === b ? names[flip ? 1 : 0] : names[0].replace(" (right)", "");
+    }
+  });
+}
+
+// quick navigation: jump buttons and a "go to" box (seconds, or m:ss, or h:mm:ss)
+for (const b of document.querySelectorAll("[data-step]")) {
+  b.addEventListener("click", () => seek(store.get("time") + Number(b.dataset.step), { pause: true }));
+}
+function parseTime(text) {
+  const parts = String(text).trim().replace(",", ".").split(":").map(Number);
+  if (!parts.length || parts.some((x) => !Number.isFinite(x))) return null;
+  return parts.reduce((acc, x) => acc * 60 + x, 0);
+}
+$("#goto").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const t = parseTime(e.target.value);
+  if (t == null) { toast("Type a time like 125.5 or 2:05"); return; }
+  seek(t, { pause: true });
+  e.target.value = "";
+  e.target.blur();
+});
+
+// hide / show the side panel (remembered; hidden by default on small screens)
+function setSidebar(show) {
+  document.body.classList.toggle("sidebar-hidden", !show);
+  $("#btn-sidebar").setAttribute("aria-expanded", String(show));
+  storage.set("sidebar", show);
+}
+setSidebar(storage.get("sidebar", window.innerWidth > 900));
+$("#btn-sidebar").addEventListener("click", () => setSidebar(document.body.classList.contains("sidebar-hidden")));
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("input, select, textarea")) return;
+  const w = store.get("settings").traceWindow;
+  if (e.code === "Space") { e.preventDefault(); $("#btn-play").click(); }
+  else if (e.key === "b" || e.key === "B") addBookmark();
+  else if (e.key === "ArrowRight") seek(store.get("time") + (e.shiftKey ? w : w * 0.1), { pause: true });
+  else if (e.key === "ArrowLeft") seek(store.get("time") - (e.shiftKey ? w : w * 0.1), { pause: true });
+  else if (e.key === "]") jump(1);
+  else if (e.key === "[") jump(-1);
+});
+
+// traces to the right of the 3D view or under it; the splitter resizes either way
+{
+  const split = $("#splitter"), views = document.querySelector(".views");
+  const btn = $("#btn-traces-pos");
+  const setPos = (pos) => {
+    document.body.classList.toggle("traces-below", pos === "below");
+    document.body.classList.toggle("traces-right", pos === "right");
+    btn.textContent = pos === "below" ? "Move right" : "Move below";
+    storage.set("tracesPos", pos);
+  };
+  setPos(storage.get("tracesPos", window.innerWidth > 1100 ? "right" : "below"));
+  btn.addEventListener("click", () => setPos(document.body.classList.contains("traces-below") ? "right" : "below"));
+  for (const [k, v] of Object.entries(storage.get("tracesSize", {}))) document.documentElement.style.setProperty(k, v);
+  let drag = false;
+  split.addEventListener("pointerdown", (e) => { drag = true; split.setPointerCapture(e.pointerId); });
+  split.addEventListener("pointerup", () => {
+    drag = false;
+    const st = document.documentElement.style;
+    storage.set("tracesSize", { "--traces-w": st.getPropertyValue("--traces-w") || "42%", "--traces-h": st.getPropertyValue("--traces-h") || "40%" });
+  });
+  split.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const r = views.getBoundingClientRect();
+    if (document.body.classList.contains("traces-below")) {
+      const frac = Math.min(0.85, Math.max(0.15, (r.bottom - e.clientY) / r.height));
+      document.documentElement.style.setProperty("--traces-h", `${(frac * 100).toFixed(1)}%`);
+    } else {
+      const frac = Math.min(0.8, Math.max(0.2, (r.right - e.clientX) / r.width));
+      document.documentElement.style.setProperty("--traces-w", `${(frac * 100).toFixed(1)}%`);
+    }
+  });
+}
+
+// quick switch for the spectrogram rows
+{
+  const b = $("#btn-spectro");
+  const sync = () => b.classList.toggle("active", !!store.get("settings").rows.spectro);
+  b.addEventListener("click", () => store.setting("rows", { ...store.get("settings").rows, spectro: !store.get("settings").rows.spectro }));
+  store.on(["settings"], sync); sync();
+}
+
+// ------------------------------------------------------------------ stimulus screen
+const stimView = new StimulusView($("#stim-panel"));
+// a smaller screen when the 3D view is short, so it does not cover the colour scale
+new ResizeObserver(() => $("#stim-panel").classList.toggle("compact", $("#view3d").clientHeight < 420)).observe($("#view3d"));
+let stimFor = null;
+function updateStimulus() {
+  const s = store.get("session"), on = store.get("settings").showStimulus;
+  $("#btn-stim").classList.toggle("active", !!on);
+  $("#stim-panel").hidden = !(on && s);
+  if (!on || !s) return;
+  const key = `${s.dataset}/${s.id}`;
+  if (stimFor !== key) {
+    stimFor = key;
+    stimView.setStatus("Reading the stimulus details…");
+    api.stimulus(s.dataset, s.id).then((d) => {
+      if (stimFor !== key) return;
+      stimView.setData(d);
+      stimView.setTime(store.get("time"));
+    }).catch((e) => { if (stimFor === key) stimView.setStatus(`Stimulus details unavailable (${e.message})`); });
+    return;
+  }
+  stimView.setTime(store.get("time"));
+}
+$("#btn-stim").addEventListener("click", () => store.setting("showStimulus", !store.get("settings").showStimulus));
+store.on(["time", "session", "settings"], updateStimulus);
+
+// ------------------------------------------------------------------ start
+async function start() {
+  const saved = storage.get("settings");
+  if (saved) {
+    const settings = { ...structuredClone(DEFAULT_SETTINGS), ...saved, rows: { ...DEFAULT_SETTINGS.rows, ...(saved.rows || {}) } };
+    store.set({ settings });
+  }
+  brain.applySettings(store.get("settings"));
+  let status;
+  try { status = await api.status(); } catch (e) {
+    toast(`Cannot reach the brainviz server: ${e.message}`, "error");
+    return;
+  }
+  const savedDs = storage.get("dataset");
+  const dataset = status.datasets.some((d) => d.key === savedDs) ? savedDs : "demo";
+  store.set({ datasets: status.datasets, dataset, editTarget: "traces", linkSelection: false });
+  const lastSession = storage.get("last");
+  if (lastSession) {
+    try {
+      await api.meta(lastSession.dataset, lastSession.id);
+      store.set({ dataset: lastSession.dataset });
+      await openSession(lastSession.dataset, lastSession.id);
+    } catch { /* not cached any more */ }
+  }
+  updateReadout();
+  renderLegend();
+}
+start();
+
+// handy for debugging from the console
+window.brainviz = { store, brain, traces, timeline, loader };

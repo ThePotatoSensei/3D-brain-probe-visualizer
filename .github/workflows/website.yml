@@ -1,0 +1,45 @@
+# Builds the website (viewer + demo data + Allen brain meshes) and publishes
+# it to the gh-pages branch, which GitHub Pages serves.
+name: Website
+
+on:
+  push:
+    branches: [main, first-version]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: website
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: pip install numpy
+
+      - name: Cache Allen brain meshes
+        uses: actions/cache@v4
+        with:
+          path: .atlas-cache
+          key: allen-ccf2017-meshes-v1
+
+      - name: Build site
+        run: python tools/build_site.py --out _site --atlas --atlas-cache .atlas-cache
+
+      - name: Publish to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./_site
+          publish_branch: gh-pages
+          force_orphan: true

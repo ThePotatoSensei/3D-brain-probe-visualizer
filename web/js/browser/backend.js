@@ -1,0 +1,710 @@
+// Browser backend: the website version, with no server of its own.
+//
+// - Session lists come from the DANDI archive API.
+// - Session metadata and behaviour are read from the NWB session file on
+//   DANDI's storage (a few MB) and kept on this device.
+// - Spike times download in the background with several parallel readers
+//   and are stored on this device (Origin Private File System).
+// - LFP is streamed from the probe files in 5-second blocks (kept in memory for
+//   a while), or read from blocks the person downloaded onto this device.
+// - Demo sessions and brain meshes are static files on the website.
+//
+// It implements the same calls as the Python server's API (see ../api.js).
+
+import { ApiError } from "../api.js";
+import { LFP_BLOCK_S, LfpBlocks } from "./lfp-blocks.js";
+import { WorkerRPC } from "./rpc.js";
+import { BrowserSession, demoLfp } from "./session.js";
+
+// ?dandiApi=<url> points at another archive API (used by the local tests)
+const DANDI = new URLSearchParams(self.location?.search || "").get("dandiApi") || "https://api.dandiarchive.org/api";
+const ROOT = "brainviz";
+const BLOCK = 1 << 20;          // spikes per download block (must match spike-worker.js)
+const DOWNLOADERS = 4;          // parallel readers for spike times
+const VERSION = "0.2.0-web";
+
+const DATASETS = [
+  { key: "demo", label: "Demo", description: "Synthetic sessions bundled with the website: try every feature instantly." },
+  { key: "visual_coding", label: "Visual Coding", dandiset: "000021",
+    description: "Allen Brain Observatory Visual Coding – Neuropixels (DANDI 000021): passive viewing of visual stimuli." },
+  { key: "visual_behavior", label: "Visual Behavior", dandiset: "000713",
+    description: "Allen Visual Behavior – Neuropixels (DANDI 000713): mice doing an image change detection task." },
+];
+
+const base = new URL("../../", import.meta.url); // the site's web root
+const workerUrl = (name) => new URL(`./${name}`, import.meta.url);
+
+// ------------------------------------------------------------------ storage
+const store = new WorkerRPC(workerUrl("spike-worker.js"));
+const dirOf = (ds, sid) => `${ROOT}/${ds}/${sid}`;
+
+function localGet(k, fallback) { try { const v = localStorage.getItem(`brainviz:${k}`); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
+function localSet(k, v) { try { localStorage.setItem(`brainviz:${k}`, JSON.stringify(v)); } catch { /* full or blocked */ } }
+
+const memoryRecords = new Map(); // used when on-device storage is unavailable
+async function saveRecord(rec) {
+  memoryRecords.set(`${rec.dataset}/${rec.id}`, rec);
+  try { await store.call("putText", { dir: dirOf(rec.dataset, rec.id), name: "session.json", text: JSON.stringify(rec) }); } catch { /* memory only */ }
+  const reg = localGet("sessions", {});
+  const ch = rec.info.channels;
+  reg[`${rec.dataset}/${rec.id}`] = {
+    label: rec.label,
+    session_bytes: rec.size || null,
+    lfp_bytes: (rec.probes || []).reduce((t, p) => t + (p.size || 0), 0) || null,
+    n_lfp: (rec.probes || []).filter((p) => p.url).length,
+    areas: [...new Set(ch.areas.filter((a) => a && a !== "None"))].sort(),
+    n_units: rec.info.units?.ids.length || 0,
+    n_probes: new Set(ch.probe_ids).size,
+  };
+  localSet("sessions", reg);
+}
+
+async function loadRecord(ds, sid) {
+  const key = `${ds}/${sid}`;
+  if (memoryRecords.has(key)) return memoryRecords.get(key);
+  let text = null;
+  try { text = await store.call("getText", { dir: dirOf(ds, sid), name: "session.json" }); } catch { /* none */ }
+  if (!text) return null;
+  const rec = JSON.parse(text);
+  memoryRecords.set(key, rec);
+  return rec;
+}
+
+async function storedSessions() {
+  let list = [];
+  try { list = await store.call("listAll", { root: ROOT }); } catch { /* no storage */ }
+  const out = new Map();
+  for (const e of list) {
+    const parts = e.path.split("/");
+    if (parts.length < 3) continue;
+    const [, ds, sid] = parts;
+    out.set(`${ds}/${sid}`, { ds, sid, files: e.files });
+  }
+  for (const k of memoryRecords.keys()) if (!out.has(k)) { const [ds, sid] = k.split("/"); out.set(k, { ds, sid, files: { "session.json": 0 } }); }
+  return out;
+}
+
+// ------------------------------------------------------------------ DANDI
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new ApiError(r.status, `${r.status} ${r.statusText} from DANDI`);
+  return r.json();
+}
+
+async function listAssets(dandiset) {
+  const cacheKey = `assets:${dandiset}`;
+  const cached = localGet(cacheKey, null);
+  if (cached && Date.now() - cached.at < 7 * 864e5) return cached.assets;
+  const assets = [];
+  let url = `${DANDI}/dandisets/${dandiset}/versions/draft/assets/?page_size=400`;
+  while (url) {
+    const r = await getJSON(url);
+    for (const a of r.results) assets.push([a.asset_id, a.path, a.size]);
+    url = r.next;
+  }
+  localSet(cacheKey, { at: Date.now(), assets });
+  return assets;
+}
+
+const isProbeFile = (path) => /_probe-\d+/.test(path) || /lfp/i.test(path.split("/").pop());
+
+function sessionsFromAssets(assets) {
+  const folders = new Map();
+  for (const [id, path, size] of assets) {
+    if (!path.endsWith(".nwb")) continue;
+    const folder = path.includes("/") ? path.split("/")[0] : "";
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder).push({ id, path, size });
+  }
+  const sessions = [];
+  for (const [folder, files] of folders) {
+    const probes = files.filter((f) => isProbeFile(f.path));
+    const main = files.filter((f) => !isProbeFile(f.path) && !/_image\.nwb$/.test(f.path) && f.size > 150e6);
+    for (const f of main) {
+      sessions.push({
+        id: f.id, folder, path: f.path, size: f.size,
+        probeFiles: probes.map((p) => ({ id: p.id, path: p.path, size: p.size })),
+        nSessionsInFolder: main.length,
+      });
+    }
+  }
+  return sessions;
+}
+
+async function s3Url(assetId) {
+  const cacheKey = "urls";
+  const cache = localGet(cacheKey, {});
+  if (cache[assetId]) return cache[assetId];
+  const meta = await getJSON(`${DANDI}/assets/${assetId}/`);
+  const url = (meta.contentUrl || []).find((u) => u.includes("amazonaws.com")) || `${DANDI}/assets/${assetId}/download/`;
+  cache[assetId] = url;
+  localSet(cacheKey, cache);
+  return url;
+}
+
+// ------------------------------------------------------------------ jobs
+const jobs = new Map();
+let jobCounter = 0;
+function startJob(meta, fn) {
+  const id = `j${++jobCounter}`;
+  const job = { id, status: "running", bytes: 0, step: "", error: null, ...meta };
+  jobs.set(id, job);
+  const progress = (p) => Object.assign(job, p);
+  fn(progress).then(() => { job.status = "done"; }).catch((e) => { job.status = "error"; job.error = e.message; });
+  return id;
+}
+
+// ------------------------------------------------------------------ the open session
+let current = null; // {key, record, session, spikes: SpikeStore, downloader, lfpWorkers}
+
+class SpikeStore {
+  constructor(dir, units) {
+    this.dir = dir;
+    this.total = units ? units.spike_total : 0;
+    this.index = units ? units.spike_index : [];
+    this.state = null;
+  }
+  async init() {
+    if (!this.total) { this.state = { nBlocks: 0, done: 0, persistent: false }; return this.state; }
+    this.state = await store.call("init", { dir: this.dir, total: this.total, index: this.index });
+    return this.state;
+  }
+  async progress() {
+    if (!this.total) return { fraction: 1, complete: true, total: 0 };
+    const s = await store.call("status");
+    const fraction = s ? s.done / s.nBlocks : 0;
+    return { fraction, complete: s && s.done === s.nBlocks, total: this.total, persistent: this.state?.persistent };
+  }
+  async bin(units, t0, dt, nBins) {
+    if (!this.total) return new Float32Array(units.length * nBins).fill(NaN);
+    return store.call("bin", { units, t0, dt, nBins });
+  }
+  async times(units, t0, t1) {
+    if (!this.total) return { offsets: new Uint32Array(units.length + 1), times: new Float32Array(0), ready: new Uint8Array(units.length).fill(1) };
+    return store.call("times", { units, t0, t1 });
+  }
+  async overview(units, duration, nBins) { return store.call("overview", { units, duration, nBins }); }
+}
+
+// Downloads spike times in 1M-spike blocks with several NWB readers in parallel.
+class SpikeDownloader {
+  constructor(url, total, onProgress) {
+    this.url = url; this.total = total; this.onProgress = onProgress;
+    this.stopped = false; this.workers = [];
+  }
+  async run() {
+    const status = await store.call("status");
+    const todo = status.doneMap.map((d, i) => (d ? -1 : i)).filter((i) => i >= 0);
+    if (!todo.length) return;
+    let next = 0;
+    const n = Math.min(DOWNLOADERS, todo.length);
+    for (let w = 0; w < n; w++) this.workers.push(new WorkerRPC(workerUrl("nwb-worker.js")));
+    await Promise.all(this.workers.map(async (wk) => {
+      await wk.call("open", { key: "s", url: this.url });
+      while (!this.stopped && next < todo.length) {
+        const block = todo[next++];
+        const start = block * BLOCK, stop = Math.min(this.total, start + BLOCK);
+        const f64 = await wk.call("spikes", { key: "s", start, stop });
+        if (this.stopped) break;
+        const f32 = Float32Array.from(f64);
+        const r = await store.call("write", { block, data: f32 }, [f32.buffer]);
+        this.onProgress?.(r.done, status.nBlocks);
+      }
+    }));
+    await store.call("flush");
+    this.workers.forEach((w) => w.terminate());
+    this.workers = [];
+  }
+  stop() { this.stopped = true; this.workers.forEach((w) => w.terminate()); this.workers = []; }
+}
+
+const opening = new Map();
+function openSession(ds, sid) {
+  const key = `${ds}/${sid}`;
+  if (current?.key === key) return Promise.resolve(current);
+  if (!opening.has(key)) opening.set(key, doOpen(ds, sid).finally(() => opening.delete(key)));
+  return opening.get(key);
+}
+
+function startDownloader() {
+  const c = current;
+  if (!c || c.record.demoSpikes || !c.record.info.units?.spike_total) return;
+  c.spikes.progress().then((p) => {
+    if (p.complete || current !== c) return;
+    const dl = new SpikeDownloader(c.record.sessionUrl, c.record.info.units.spike_total);
+    c.downloader = dl;
+    dl.run().catch((e) => { dl.error = e.message; console.warn("spike download stopped:", e.message); });
+  });
+}
+
+async function doOpen(ds, sid) {
+  const key = `${ds}/${sid}`;
+  const record = await loadRecord(ds, sid);
+  if (!record) throw new ApiError(409, "Download the session first", "session");
+  // close the previous one
+  if (current) { current.downloader?.stop(); current.lfpWorkers.forEach((w) => w.terminate()); }
+  const spikes = new SpikeStore(dirOf(ds, sid), record.info.units);
+  await spikes.init();
+  const lfpWorkers = new Map();
+  const lfpIds = new Map();
+  const probeOf = (pid) => record.probes.find((p) => Number(p.id) === Number(pid));
+  // one reader per probe file for viewing
+  const viewWorker = (pid) => {
+    let w = lfpWorkers.get(Number(pid));
+    if (!w) {
+      w = new WorkerRPC(workerUrl("nwb-worker.js"));
+      lfpWorkers.set(Number(pid), w);
+      w.ready = w.call("open", { key: "lfp", url: probeOf(pid).url });
+    }
+    return w;
+  };
+  const stream = async (pid, t0, t1) => {
+    const w = viewWorker(pid);
+    await w.ready;
+    return w.call("lfp", { key: "lfp", t0, t1 });
+  };
+  const blocks = new LfpBlocks({ dir: dirOf(ds, sid), store, stream });
+  await blocks.init();
+  const services = {
+    spikes,
+    knownLfpIds: (pid) => lfpIds.get(pid) || null,
+    lfp: async (pid, t0, t1) => {
+      const probe = probeOf(pid);
+      if (!probe) throw new Error("no LFP file");
+      if (probe.demo) {
+        const r = demoLfp(record.info.demo, probe.index, t0, t1);
+        const ids = record.info.channels.ids.filter((_, i) => record.info.channels.probe_ids[i] === Number(pid));
+        lfpIds.set(Number(pid), ids);
+        return { ...r, ids };
+      }
+      const r = await blocks.read(Number(pid), t0, t1);
+      lfpIds.set(Number(pid), Array.from(r.ids));
+      return r;
+    },
+  };
+  const session = new BrowserSession(record, services);
+  current = { key, record, session, spikes, lfpWorkers, blocks, viewWorker, downloader: null };
+  startDownloader(); // spike times arrive in the background
+  return current;
+}
+
+// ------------------------------------------------------------------ demo
+async function demoIndex() {
+  const r = await fetch(new URL("demo/index.json", base));
+  if (!r.ok) throw new ApiError(r.status, "Demo data is missing from this website build");
+  return r.json();
+}
+
+async function downloadDemo(sid, progress) {
+  progress({ step: "session" });
+  const info = await (await fetch(new URL(`demo/${sid}/session.json`, base))).json();
+  const idx = await demoIndex();
+  const entry = idx.find((s) => s.id === sid);
+  const probes = [...new Set(info.channels.probe_ids)].map((id, i) => ({ id, name: info.demo.probe_names[i], demo: true, index: i }));
+  const record = { dataset: "demo", id: sid, label: entry?.label || `Demo ${sid}`, info, probes, demoSpikes: true };
+  await saveRecord(record);
+  // spikes: one small file, written into the same on-device store as real sessions
+  progress({ step: "spikes" });
+  const buf = await (await fetch(new URL(`demo/${sid}/spikes.f32`, base))).arrayBuffer();
+  const all = new Float32Array(buf);
+  progress({ bytes: buf.byteLength });
+  // the spike store holds one session at a time: pause the open one, write, then reattach it
+  current?.downloader?.stop();
+  const tmp = new SpikeStore(dirOf("demo", sid), info.units);
+  await tmp.init();
+  for (let b = 0; b * BLOCK < all.length; b++) {
+    const part = all.slice(b * BLOCK, Math.min(all.length, (b + 1) * BLOCK));
+    await store.call("write", { block: b, data: part }, [part.buffer]);
+  }
+  await store.call("flush");
+  if (current) {
+    if (current.key === `demo/${sid}`) current = null;
+    else { await current.spikes.init(); startDownloader(); }
+  }
+}
+
+// ------------------------------------------------------------------ DANDI session download
+async function downloadDandi(ds, sid, progress) {
+  const cfg = DATASETS.find((d) => d.key === ds);
+  const sessions = sessionsFromAssets(await listAssets(cfg.dandiset));
+  const s = sessions.find((x) => x.id === sid);
+  if (!s) throw new Error("Session not found on DANDI");
+  progress({ step: "finding the file" });
+  const url = await s3Url(s.id);
+  progress({ step: "reading session info" });
+  const w = new WorkerRPC(workerUrl("nwb-worker.js"));
+  try {
+    await w.call("open", { key: "s", url });
+    const info = await w.call("session", { key: "s" });
+    progress({ bytes: await w.call("bytes") });
+    const probeIds = new Set(info.channels.probe_ids.map(Number));
+    const probes = [];
+    for (const f of s.probeFiles) {
+      const m = f.path.match(/_probe-(\d+)/);
+      if (m && probeIds.has(Number(m[1]))) probes.push({ id: Number(m[1]), assetId: f.id, size: f.size });
+    }
+    progress({ step: "finding the LFP files" });
+    for (const p of probes) p.url = await s3Url(p.assetId);
+    const names = new Map();
+    info.channels.probe_ids.forEach((pid, i) => { if (info.channels.group_names[i]) names.set(Number(pid), info.channels.group_names[i]); });
+    for (const p of probes) p.name = names.get(p.id) || `probe ${p.id}`;
+    const sub = s.folder.replace(/^sub-/, "");
+    const record = {
+      dataset: ds, id: sid,
+      label: `Mouse ${sub} · ${info.description || s.path.split("/").pop()}`.slice(0, 120),
+      info, probes, sessionUrl: url, path: s.path, size: s.size,
+    };
+    // typed arrays -> plain arrays for JSON
+    record.info = JSON.parse(JSON.stringify(info, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
+    await saveRecord(record);
+  } finally {
+    w.terminate();
+  }
+}
+
+// Demo sessions have no stimulus file: give their tables plausible parameters
+function demoStimulus(tables) {
+  return {
+    templates: {},
+    tables: tables.map((tb) => {
+      const n = tb.starts.length, name = tb.table.toLowerCase();
+      const cols = { stimulus_name: tb.names || new Array(n).fill(tb.table) };
+      if (/grating/.test(name)) {
+        cols.orientation = Array.from({ length: n }, (_, i) => (i * 45) % 180 + (name.includes("drift") ? (i % 8 >= 4 ? 180 : 0) : 0));
+        cols.spatial_frequency = Array.from({ length: n }, (_, i) => [0.02, 0.04, 0.08, 0.16][i % 4]);
+        cols.temporal_frequency = new Array(n).fill(name.includes("drift") ? 2 : 0);
+        cols.phase = Array.from({ length: n }, (_, i) => (i % 4) / 4);
+        cols.contrast = new Array(n).fill(0.8);
+      } else if (/gabor/.test(name)) {
+        cols.orientation = Array.from({ length: n }, (_, i) => (i * 45) % 180);
+        cols.x_position = Array.from({ length: n }, (_, i) => -30 + (i % 9) * 7.5);
+        cols.y_position = Array.from({ length: n }, (_, i) => -30 + ((i / 9) | 0) % 9 * 7.5);
+        cols.spatial_frequency = new Array(n).fill(0.08); cols.temporal_frequency = new Array(n).fill(4); cols.size = new Array(n).fill(20);
+      } else if (/flash/.test(name)) {
+        cols.color = Array.from({ length: n }, (_, i) => (i % 2 ? 1 : -1));
+      }
+      return { table: tb.table, starts: tb.starts, stops: tb.stops, cols };
+    }),
+  };
+}
+
+// ------------------------------------------------------------------ meshes
+const meshCache = new Map();
+async function loadMesh(folder, entry) {
+  const key = `${folder}/${entry.file}`;
+  if (meshCache.has(key)) return meshCache.get(key);
+  const r = await fetch(new URL(`${folder}/${entry.file}`, base));
+  if (!r.ok) throw new Error(`mesh ${entry.acronym} missing`);
+  const buf = await r.arrayBuffer();
+  const head = new Uint32Array(buf, 0, 2);
+  const nv = head[0], nf = head[1];
+  const m = {
+    acronym: entry.acronym, name: entry.name, color: entry.color,
+    vertices: new Float32Array(buf, 8, nv * 3),
+    faces: new Uint32Array(buf, 8 + nv * 12, nf * 3),
+  };
+  meshCache.set(key, m);
+  return m;
+}
+
+// for the console and tests
+export async function debugState() {
+  return {
+    key: current?.key, hasDownloader: !!current?.downloader, stopped: current?.downloader?.stopped,
+    workers: current?.downloader?.workers.length, error: current?.downloader?.error,
+    status: await store.call("status").catch((e) => e.message),
+    lfpMemoryMB: current?.blocks ? Math.round(current.blocks.memBytes / 1e6) : null,
+    lfpStored: current?.blocks ? Object.fromEntries([...current.blocks.stored.keys()].map((pid) => [pid, current.blocks.storedFor(pid)])) : null,
+  };
+}
+
+// "2.1 GB session file + 6 LFP files (25.3 GB)": the whole recording, not just the session file
+function fmtMin(sec) { return sec >= 90 ? `${(sec / 60).toFixed(sec >= 600 ? 0 : 1)} min` : `${Math.round(sec)} s`; }
+
+function sizeText(s, known) {
+  const gb = (b) => `${(b / 1e9).toFixed(1)} GB`;
+  if (known?.lfp_bytes != null) return `${gb(s.size)} session file + ${known.n_lfp} LFP files (${gb(known.lfp_bytes)})`;
+  const lfp = s.probeFiles.reduce((t, f) => t + f.size, 0);
+  if (!s.probeFiles.length) return `${gb(s.size)} session file`;
+  if (s.nSessionsInFolder === 1) return `${gb(s.size)} session file + ${s.probeFiles.length} LFP files (${gb(lfp)})`;
+  const n = Math.round(s.probeFiles.length / s.nSessionsInFolder);
+  return `${gb(s.size)} session file + about ${n} LFP files (~${gb(lfp / s.nSessionsInFolder)})`;
+}
+
+// ------------------------------------------------------------------ API
+export const browserApi = {
+  kind: "browser",
+
+  async status() {
+    const est = await store.call("estimate").catch(() => null);
+    return {
+      version: VERSION,
+      cache_dir: "this browser's storage",
+      storage: est,
+      datasets: DATASETS.map((d) => ({ key: d.key, label: d.label, description: d.description, available: true })),
+    };
+  },
+
+  async sessions(ds) {
+    const stored = await storedSessions();
+    const reg = localGet("sessions", {});
+    if (ds === "demo") {
+      const idx = await demoIndex();
+      return { sessions: idx.map((s) => ({ ...s, cached: stored.has(`demo/${s.id}`) })) };
+    }
+    const cfg = DATASETS.find((d) => d.key === ds);
+    if (!cfg) throw new ApiError(404, `Unknown dataset ${ds}`);
+    const list = sessionsFromAssets(await listAssets(cfg.dandiset));
+    return {
+      sessions: list.map((s) => {
+        const known = reg[`${ds}/${s.id}`];
+        const sub = s.folder.replace(/^sub-/, "");
+        return {
+          id: s.id,
+          label: known?.label || `Mouse ${sub}${s.nSessionsInFolder > 1 ? ` · ${s.path.split("/").pop().replace(/^sub-\d+_/, "").replace(/\.nwb$/, "")}` : ""}`,
+          session_type: "",
+          genotype: sizeText(s, known),
+          areas: known?.areas || [],
+          n_probes: known?.n_probes ?? Math.round(s.probeFiles.length / s.nSessionsInFolder),
+          n_units: known?.n_units ?? "?",
+          cached: stored.has(`${ds}/${s.id}`),
+        };
+      }),
+    };
+  },
+
+  async pieces(ds, sid) {
+    const stored = (await storedSessions()).get(`${ds}/${sid}`);
+    const rec = stored ? await loadRecord(ds, sid) : null;
+    const out = [{ key: "session", label: "Session info and behaviour (a few MB)", kind: "session", est_bytes: null, cached: !!rec }];
+    if (rec) {
+      const st = await store.call("status").catch(() => null);
+      const spikeBytes = stored.files["spikes.f32"] || 0;
+      const done = current?.key === `${ds}/${sid}` && st ? st.done / Math.max(1, st.nBlocks) : null;
+      out.push({
+        key: "spikes", label: "Spike times (downloads in the background)", kind: "spikes",
+        est_bytes: rec.info.units ? rec.info.units.spike_total * 4 : 0,
+        note: done != null && done < 1 ? `${Math.round(done * 100)}% downloaded` : spikeBytes ? "stored on this device" : "starts when the session opens",
+        cached: done === 1 || (done == null && !!spikeBytes),
+      });
+      const files = stored.files || {};
+      for (const p of rec.probes) {
+        let n = 0, bytes = 0;
+        for (const [name, size] of Object.entries(files)) if (name.startsWith(`lfp_${p.id}_b`)) { n++; bytes += size; }
+        const note = n ? `streamed while you watch · ${fmtMin(n * LFP_BLOCK_S)} on this device (${(bytes / 1e6).toFixed(0)} MB)` : "streamed while you watch";
+        out.push({ key: `lfp_${p.id}`, label: `LFP · ${p.name}`, kind: "lfp", probe_id: p.id, est_bytes: null, note, cached: true });
+      }
+    }
+    return { pieces: out };
+  },
+
+  async download(ds, sid, pieces) {
+    const want = pieces.filter((k) => k === "session");
+    if (!want.length || (await storedSessions()).has(`${ds}/${sid}`)) return { job_id: null, cached: true };
+    const id = startJob({ dataset: ds, session_id: sid, pieces: want }, (progress) =>
+      (ds === "demo" ? downloadDemo(sid, progress) : downloadDandi(ds, sid, progress)));
+    return { job_id: id, cached: false };
+  },
+
+  async job(id) {
+    const j = jobs.get(id);
+    if (!j) throw new ApiError(404, "Unknown job");
+    const { stop, ...rest } = j;
+    return rest;
+  },
+
+  async jobs() { return { jobs: [...jobs.values()].map(({ stop, ...rest }) => rest) }; },
+
+  async cache() {
+    const stored = await storedSessions();
+    const reg = localGet("sessions", {});
+    const entries = [];
+    for (const [key, e] of stored) {
+      const label = reg[key]?.label || key;
+      const meta = (e.files["session.json"] || 0);
+      entries.push({ key: `${key}/session`, dataset: e.ds, session_id: e.sid, piece: "session", label: `${label} · session info`, bytes: meta, present: true });
+      if (e.files["spikes.f32"]) {
+        entries.push({ key: `${key}/spikes`, dataset: e.ds, session_id: e.sid, piece: "spikes", label: `${label} · spike times`, bytes: e.files["spikes.f32"] + (e.files["spikes.done"] || 0), present: true });
+      }
+      // downloaded LFP, per probe
+      const lfp = new Map();
+      for (const [name, size] of Object.entries(e.files)) {
+        const m = /^lfp_(-?\d+)_b\d+\.bin$/.exec(name);
+        if (!m) continue;
+        const x = lfp.get(m[1]) || { n: 0, bytes: 0 };
+        x.n++; x.bytes += size; lfp.set(m[1], x);
+      }
+      if (lfp.size) {
+        const rec = await loadRecord(e.ds, e.sid).catch(() => null);
+        for (const [pid, x] of lfp) {
+          const name = rec?.probes?.find((p) => String(p.id) === pid)?.name || `probe ${pid}`;
+          entries.push({ key: `${key}/lfp_${pid}`, dataset: e.ds, session_id: e.sid, piece: `lfp_${pid}`, label: `${label} · LFP ${name} (${fmtMin(x.n * LFP_BLOCK_S)})`, bytes: x.bytes, present: true });
+        }
+      }
+    }
+    const est = await store.call("estimate").catch(() => null);
+    return {
+      cache_dir: est ? `this browser · ${(est.usage / 1e6).toFixed(0)} MB used of ${(est.quota / 1e9).toFixed(0)} GB allowed` : "this browser's storage",
+      entries,
+      total_bytes: entries.reduce((s, e) => s + e.bytes, 0),
+    };
+  },
+
+  async deleteCache(keys) {
+    const removed = [];
+    for (const k of keys) {
+      const [ds, sid, piece] = k.split("/");
+      const sessionKey = `${ds}/${sid}`;
+      if (piece && piece.startsWith("lfp_")) {
+        // downloaded LFP of one probe: remove just those blocks
+        const pid = Number(piece.slice(4));
+        await store.call("removeFiles", { dir: dirOf(ds, sid), prefix: `lfp_${pid}_b` }).catch(() => null);
+        if (current?.key === sessionKey) current.blocks.forget(pid);
+        removed.push(k);
+        continue;
+      }
+      if (current?.key === sessionKey) { current.downloader?.stop(); current.lfpWorkers.forEach((w) => w.terminate()); current = null; }
+      // spikes alone or the whole session: in the browser both live in one folder, so remove the folder
+      await store.call("remove", { dir: dirOf(ds, sid) }).catch(() => null);
+      memoryRecords.delete(sessionKey);
+      const reg = localGet("sessions", {});
+      delete reg[sessionKey];
+      localSet("sessions", reg);
+      removed.push(k);
+    }
+    return { removed };
+  },
+
+  // what can be downloaded for offline LFP: per probe, channels and what is stored already
+  async lfpPlan(ds, sid) {
+    const cur = await openSession(ds, sid);
+    const probes = [];
+    for (const p of cur.record.probes) {
+      if (!p.url) continue;
+      let info = null;
+      try { const w = cur.viewWorker(p.id); await w.ready; info = await w.call("lfpInfo", { key: "lfp" }); } catch (e) { info = { error: e.message }; }
+      probes.push({ id: Number(p.id), name: p.name, nch: info?.nch ?? null, ids: info?.ids ?? [], fs: info?.fs ?? 1250,
+        error: info?.error || null, stored: cur.blocks.storedFor(Number(p.id)),
+        stored_ks: [...(cur.blocks.stored.get(Number(p.id))?.keys() || [])] });
+    }
+    return { block_s: LFP_BLOCK_S, probes, speed: cur.lfpSpeed || null };
+  },
+
+  // How fast LFP comes from the archive on this connection: read 30 s of one
+  // probe with a fresh reader and time it. -> seconds of LFP per second of waiting
+  async measureLfp(ds, sid, pid) {
+    const cur = await openSession(ds, sid);
+    const probe = cur.record.probes.find((p) => Number(p.id) === Number(pid) && p.url);
+    if (!probe) throw new ApiError(404, "No LFP file for that probe");
+    const w = new WorkerRPC(workerUrl("nwb-worker.js"));
+    try {
+      await w.call("open", { key: "m", url: probe.url });
+      const info = await w.call("lfpInfo", { key: "m" });
+      const dur = info.n / (info.fs || 1250);
+      const t0 = Math.random() * Math.max(1, dur - 40);
+      await w.call("lfp", { key: "m", t0, t1: t0 + 1 }); // warm up: file index
+      const a = performance.now();
+      await w.call("lfp", { key: "m", t0: t0 + 5, t1: t0 + 35 });
+      const secs = (performance.now() - a) / 1000;
+      cur.lfpSpeed = { lfpPerSecond: 30 / Math.max(0.05, secs), measuredAt: Date.now(), probe: probe.name };
+      return cur.lfpSpeed;
+    } finally { w.terminate(); }
+  },
+
+  // ranges: [[t0, t1], ...] seconds; channels: {probeId: [ids] | null (all)}
+  async downloadLfp(ds, sid, { ranges, channels }) {
+    const cur = await openSession(ds, sid);
+    const ks = new Set();
+    for (const [a, b] of ranges) for (let k = Math.floor(a / LFP_BLOCK_S); k * LFP_BLOCK_S < b; k++) if (k >= 0) ks.add(k);
+    const list = [...ks].sort((a, b) => a - b);
+    const pids = Object.keys(channels).map(Number);
+    const plan = await browserApi.lfpPlan(ds, sid);
+    const job = { stopped: false };
+    const id = startJob({ dataset: ds, session_id: sid, pieces: pids.map((p) => `lfp_${p}`), kind: "lfp", total: list.length * pids.length, done: 0, skipped: 0 },
+      async (progress) => {
+        let done = 0, skipped = 0, bytes = 0;
+        // separate readers, so watching the session is not held up by the download
+        const readers = new Map();
+        const reader = async (pid, t0, t1) => {
+          let w = readers.get(pid);
+          if (!w) { w = new WorkerRPC(workerUrl("nwb-worker.js")); readers.set(pid, w); w.ready = w.call("open", { key: "lfp", url: cur.record.probes.find((p) => Number(p.id) === pid).url }); }
+          await w.ready;
+          return w.call("lfp", { key: "lfp", t0, t1 });
+        };
+        try {
+          // two probes at a time
+          const queue = [...pids];
+          await Promise.all([0, 1].map(async () => {
+            while (queue.length && !job.stopped) {
+              const pid = queue.shift();
+              const keep = channels[pid] ? new Set(channels[pid].map(Number)) : null;
+              const nFull = plan.probes.find((p) => p.id === pid)?.nch || 0;
+              const began = performance.now();
+              let fetched = 0;
+              await cur.blocks.download(pid, list, keep, nFull, reader, (size, skip) => {
+                done++; if (skip) skipped++; bytes += size;
+                if (!skip) {
+                  // seconds of LFP per second of waiting, for one reader (two run side by side)
+                  fetched++;
+                  const secs = (performance.now() - began) / 1000;
+                  if (secs > 2) cur.lfpSpeed = { lfpPerSecond: (fetched * LFP_BLOCK_S) / secs, measuredAt: Date.now(), probe: "download" };
+                }
+                progress({ done, skipped, bytes, speed: cur.lfpSpeed?.lfpPerSecond ?? null });
+              }, () => job.stopped);
+            }
+          }));
+        } finally {
+          readers.forEach((w) => w.terminate());
+        }
+        if (job.stopped) progress({ step: "stopped" });
+      });
+    jobs.get(id).stop = () => { job.stopped = true; };
+    return { job_id: id };
+  },
+
+  async cancelJob(id) { jobs.get(id)?.stop?.(); return { ok: true }; },
+
+  // what each stimulus presentation looked like (read once from the session file, then kept)
+  async stimulus(ds, sid) {
+    const cur = await openSession(ds, sid);
+    if (cur.stimulus) return cur.stimulus;
+    const dir = dirOf(ds, sid);
+    let text = await store.call("getText", { dir, name: "stimulus.json" }).catch(() => null);
+    if (!text) {
+      let res;
+      if (cur.record.sessionUrl) {
+        const w = new WorkerRPC(workerUrl("nwb-worker.js"));
+        try { await w.call("open", { key: "s", url: cur.record.sessionUrl }); res = await w.call("stimulus", { key: "s" }); } finally { w.terminate(); }
+      } else res = demoStimulus(cur.record.info.stimulus || []);
+      text = JSON.stringify(res);
+      await store.call("putText", { dir, name: "stimulus.json", text }).catch(() => null);
+    }
+    cur.stimulus = JSON.parse(text);
+    return cur.stimulus;
+  },
+
+  async meta(ds, sid) { return (await openSession(ds, sid)).session.meta(); },
+  async overview(ds, sid) { return (await openSession(ds, sid)).session.overview(); },
+  async traces(ds, sid, params) { return (await openSession(ds, sid)).session.traces(params); },
+  async activity(ds, sid, params) { return (await openSession(ds, sid)).session.activity(params); },
+
+  async meshes(ds, areas) {
+    const folder = ds === "demo" ? "demo/meshes" : "atlas";
+    let index;
+    try {
+      const r = await fetch(new URL(`${folder}/index.json`, base));
+      if (!r.ok) throw new Error();
+      index = await r.json();
+    } catch {
+      return { meshes: [], missing: [{ acronym: "root", reason: "brain meshes are not part of this website build yet" }] };
+    }
+    const wanted = ["root", ...String(areas || "").split(",").filter(Boolean)];
+    const out = [], missing = [];
+    for (const a of [...new Set(wanted)]) {
+      const entry = index[a];
+      if (!entry) { if (a !== "root") missing.push({ acronym: a, reason: "no mesh for this area" }); continue; }
+      try { out.push(await loadMesh(folder, entry)); } catch (e) { missing.push({ acronym: a, reason: e.message }); }
+    }
+    return { meshes: out, missing };
+  },
+};

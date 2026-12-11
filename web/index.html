@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brain Probe Visualizer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%234cc2ff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="vendor/uplot/uPlot.min.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/addons/",
+        "uplot": "./vendor/uplot/uPlot.esm.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <button class="btn icon ghost" id="btn-sidebar" title="Show / hide the side panel" aria-label="Show or hide the side panel" aria-expanded="true">&#9776;</button>
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span>Brain Probe Visualizer</span>
+    </div>
+    <div class="seg" id="dataset-toggle" role="tablist" aria-label="Dataset"></div>
+    <div class="session-title" id="session-title">No session open</div>
+    <div class="top-actions">
+      <button class="btn ghost" id="btn-preset-save" title="Save the current view as a JSON preset">Save preset</button>
+      <label class="btn ghost" title="Load a JSON preset">Load preset<input type="file" id="preset-file" accept=".json,application/json" hidden></label>
+      <button class="btn" id="btn-settings" aria-expanded="false" aria-controls="settings">Settings</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="sessions">Sessions</button>
+        <button class="tab" data-tab="cache">Cache</button>
+        <button class="tab" data-tab="channels">Channels</button>
+        <button class="tab" data-tab="bookmarks">Bookmarks</button>
+      </nav>
+      <section class="tab-body active" id="tab-sessions"></section>
+      <section class="tab-body" id="tab-cache"></section>
+      <section class="tab-body" id="tab-channels"></section>
+      <section class="tab-body" id="tab-bookmarks"></section>
+    </aside>
+
+    <main class="views">
+      <section class="view3d" id="view3d">
+        <div class="overlay top-left" id="time-readout">t = 0.000 s</div>
+        <div class="overlay top-right cam-buttons">
+          <button class="btn small" id="btn-stim" title="Show / hide what was on the mouse's screen">Stimulus</button>
+          <button class="btn small" data-cam="iso">3D</button>
+          <button class="btn small" data-cam="top">Top</button>
+          <button class="btn small" data-cam="side">Side</button>
+          <button class="btn small" data-cam="front">Front</button>
+          <button class="btn small" data-cam="probe">Along probe</button>
+        </div>
+        <div class="overlay bottom-left legend" id="legend"></div>
+        <div class="overlay bottom-right probe-legend" id="probe-legend"></div>
+        <div class="tooltip" id="tooltip" hidden></div>
+        <div class="pick-menu" id="pick-menu" hidden></div>
+        <div class="stim-panel" id="stim-panel" hidden></div>
+        <div class="loading-card" id="loading" hidden></div>
+        <div class="empty-state" id="empty3d">
+          <h2>Pick a session to start</h2>
+          <p>Choose a dataset at the top, then click a session in the <b>Sessions</b> tab. It downloads the
+            first time and opens by itself. The <b>Demo</b> dataset works offline.</p>
+        </div>
+      </section>
+      <div class="splitter" id="splitter" title="Drag to resize"></div>
+      <section class="traces" id="traces">
+        <div class="traces-head">
+          <span>Traces</span>
+          <span class="row" style="gap:8px"><span class="muted" id="traces-info"></span>
+            <button class="btn small ghost" id="btn-spectro" title="Show the frequencies of each LFP channel over time (finds ripples too)">Spectrogram</button>
+            <button class="btn small ghost" id="btn-traces-pos" title="Put the traces under the 3D view or to its right">Move below</button></span>
+        </div>
+        <canvas class="trace-ruler" id="trace-ruler" hidden></canvas>
+        <div class="trace-rows" id="trace-rows"></div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="timeline-bar">
+    <div class="transport">
+      <button class="btn icon" id="btn-prev" title="Previous event">&#9664;&#9664;</button>
+      <button class="btn icon primary" id="btn-play" title="Play / pause (space)">&#9654;</button>
+      <button class="btn icon" id="btn-next" title="Next event">&#9654;&#9654;</button>
+      <select id="jump-kind" title="What the arrows jump to"></select>
+      <select id="speed" title="Playback speed">
+        <option value="0.05">0.05×</option>
+        <option value="0.1">0.1×</option>
+        <option value="0.25">0.25×</option>
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+        <option value="5">5×</option>
+      </select>
+      <span class="nav-group">
+        <button class="btn small" data-step="-10" title="Back 10 s">&minus;10 s</button>
+        <button class="btn small" data-step="-1" title="Back 1 s">&minus;1 s</button>
+        <input id="goto" type="text" inputmode="decimal" placeholder="go to: 125.5 or 2:05" title="Type a time and press Enter (seconds, or minutes:seconds)">
+        <button class="btn small" data-step="1" title="Forward 1 s">+1 s</button>
+        <button class="btn small" data-step="10" title="Forward 10 s">+10 s</button>
+      </span>
+      <button class="btn" id="btn-bookmark" title="Bookmark this moment (B)">+ Bookmark</button>
+      <span class="clock" id="clock">0.000 s</span>
+    </div>
+    <div class="timeline-wrap"><canvas id="timeline" aria-label="Session timeline: click or drag to move, scroll to zoom"></canvas></div>
+  </footer>
+
+  <aside class="settings" id="settings" hidden>
+    <div class="settings-head">
+      <h2>Settings</h2>
+      <button class="btn ghost" id="btn-settings-close" aria-label="Close settings">Close</button>
+    </div>
+    <div id="settings-body"></div>
+  </aside>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
