@@ -153,7 +153,7 @@ function sessionTag(path) {
   const m = path.split("/").pop().match(/ses-([^_.]+)/);
   if (!m) return "";
   const v = m[1];
-  const d = v.match(/^(\d{4})(\d{2})(\d{2})T/) || v.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const d = v.match(/(?:^|\D)((?:19|20)\d{2})(\d{2})(\d{2})T/) || v.match(/(?:^|\D)((?:19|20)\d{2})-(\d{2})-(\d{2})/);
   if (d) return `${d[1]}-${d[2]}-${d[3]}`;
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v)) return v.slice(0, 8);
   return v.slice(0, 20);
@@ -766,7 +766,9 @@ export const browserApi = {
     } catch {
       return { meshes: [], missing: [{ acronym: "root", reason: "brain meshes are not part of this website build yet" }] };
     }
-    const wanted = ["root", ...String(areas || "").split(",").filter(Boolean)];
+    // layers and sub-parts (DG-mo, VISp2/3, LGd-co) have no outline of their own: use the parent's
+    const parentOf = (a) => [a, a.replace(/\d.*$/, ""), a.replace(/-[^-]*$/, ""), a.replace(/[-\d].*$/, "")].find((x) => x && index[x]) || a;
+    const wanted = ["root", ...String(areas || "").split(",").filter(Boolean).map(parentOf)];
     const out = [], missing = [];
     for (const a of [...new Set(wanted)]) {
       const entry = index[a];

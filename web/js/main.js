@@ -822,10 +822,17 @@ store.on(["settings"], (state) => {
   saveSettings();
 });
 
+let lastFocus = "";
 store.on(["sel3d", "session"], () => {
   const s = store.get("session");
   const sel = store.get("sel3d");
-  brain.setSelection(s && sel.mode !== "all" ? selectedChannels(sel, s.meta) : null);
+  const ids = s && sel.mode !== "all" ? selectedChannels(sel, s.meta) : null;
+  brain.setSelection(ids);
+  // an area or probe choice: light up the area and turn the camera to it
+  brain.setFocusArea(s && sel.mode === "area" ? sel.area : null);
+  const key = s && (sel.mode === "area" || sel.mode === "probe") ? `${s.dataset}/${s.id}/${sel.mode}/${sel.mode === "area" ? sel.area : sel.probe}` : "";
+  if (key && key !== lastFocus && ids?.length) brain.focusChannels(ids);
+  lastFocus = key;
 });
 
 store.on(["selTraces"], () => { updateTraceRows(); requestData(); });

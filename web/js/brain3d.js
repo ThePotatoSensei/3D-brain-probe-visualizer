@@ -296,6 +296,7 @@ export class Brain3D {
       if (isRoot) { g.computeBoundingBox(); box.copy(g.boundingBox); this.isInside = insideTester(pos, f); }
     }
     if (!box.isEmpty()) this.brainBox.copy(box);
+    this.focusMesh = this.meshFor(this.focusArea);
     if (this.meta) this._build();
     this.applySettings(this.settings);
   }
@@ -554,8 +555,11 @@ export class Brain3D {
     for (const m of this.meshGroup.children) {
       const acr = m.userData.acronym;
       const isRoot = acr === "root";
-      m.visible = isRoot ? s.brainOpacity > 0.001 : s.showAreas && !hidden.has(acr);
-      m.material.uniforms.uOpacity.value = isRoot ? s.brainOpacity : s.areaOpacity;
+      const focus = this.focusMesh;
+      m.visible = isRoot ? s.brainOpacity > 0.001 : (s.showAreas && !hidden.has(acr)) || acr === focus;
+      // a chosen area stands out, the other areas fade
+      m.material.uniforms.uOpacity.value = isRoot ? s.brainOpacity
+        : !focus ? s.areaOpacity : acr === focus ? Math.max(0.3, s.areaOpacity * 2.5) : s.areaOpacity * 0.25;
       if (!isRoot) m.material.uniforms.uColor.value.set(s.areaColors?.[acr] || m.userData.defaultColor);
       m.material.clippingPlanes = s.clipAxis === "none" ? [] : [this.clipPlane];
     }
@@ -617,6 +621,52 @@ export class Brain3D {
       fromPos: this.camera.position.clone(), toPos: pos,
       fromTarget: this.controls.target.clone(), toTarget: target,
       fromUp: this.camera.up.clone(), toUp: up,
+    };
+  }
+
+  // the outline to light up for an area: its own, or its parent's for a layer or
+  // sub-part the atlas has no outline for (DG-mo -> DG, VISp2/3 -> VISp, LGd-co -> LGd)
+  meshFor(area) {
+    if (!area) return null;
+    const have = new Set(this.meshGroup.children.map((m) => m.userData.acronym));
+    const tries = [area, area.replace(/\d.*$/, ""), area.replace(/-[^-]*$/, ""), area.replace(/[-\d].*$/, "")];
+    return tries.find((a) => a && a !== "root" && have.has(a)) || null;
+  }
+
+  setFocusArea(area) {
+    this.focusArea = area || null;
+    this.focusMesh = this.meshFor(area);
+    this.applySettings(this.settings);
+    return this.focusMesh;
+  }
+
+  // turn the camera to a set of channels, keeping the direction it looks from
+  focusChannels(ids) {
+    if (!ids?.length || !this.chPos || !this.meta) return;
+    const c = new THREE.Vector3(), p = new THREE.Vector3();
+    const box = new THREE.Box3();
+    let n = 0;
+    for (const id of ids) {
+      const i = this.chIndex.get(id);
+      if (i === undefined || !this.channelShown(i)) continue;
+      p.set(this.chPos[i * 3], this.chPos[i * 3 + 1], this.chPos[i * 3 + 2]);
+      if (!Number.isFinite(p.x)) continue;
+      c.add(p); box.expandByPoint(p); n++;
+    }
+    if (!n) return;
+    c.multiplyScalar(1 / n);
+    const size = Math.max(0.8, box.getSize(new THREE.Vector3()).length());
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    // centre on the area but keep the brain around it in view: zoom in only a little
+    const cur = this.camera.position.distanceTo(this.controls.target);
+    const brain = this.brainBox.getSize(new THREE.Vector3()).length() || 12;
+    const fit = (size / 2) / Math.tan((this.camera.fov * Math.PI) / 360) * 1.6;
+    const dist = Math.min(cur, Math.max(fit, brain * 0.6));
+    this._tween = {
+      t0: performance.now(), dur: 650,
+      fromPos: this.camera.position.clone(), toPos: c.clone().addScaledVector(dir, dist),
+      fromTarget: this.controls.target.clone(), toTarget: c,
+      fromUp: this.camera.up.clone(), toUp: this.camera.up.clone(),
     };
   }
 
