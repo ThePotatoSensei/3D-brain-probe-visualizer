@@ -93,6 +93,10 @@ function toF64(v) {
   return out;
 }
 
+function toBool(v) {
+  return Array.from(v || [], (x) => x === true || x === 1 || x === "True" || x === "true" || (typeof x === "number" && x > 0) || (typeof x === "bigint" && x > 0n));
+}
+
 function toStrings(v) {
   if (!v) return [];
   return Array.from(v, (s) => (s == null ? "" : String(s)));
@@ -189,6 +193,12 @@ function unitChannels(u, ch, nUnits, f) {
   if (direct) return toF64(direct);
   const ids = ch.ids, probe = ch.probe_ids, vert = ch.vertical;
   const out = new Float64Array(nUnits).fill(-1);
+  const maxEl = column(u, "max_electrode"); // IBL: row of the electrodes table
+  if (maxEl) {
+    const r = toF64(maxEl);
+    for (let k = 0; k < nUnits; k++) if (r[k] >= 0 && r[k] < ids.length) out[k] = ids[r[k]];
+    return out;
+  }
   // which probe each unit is on: its electrode group (an HDF5 object reference), else
   // the probe of its first electrode
   let unitProbe = null;
@@ -254,6 +264,8 @@ function unitChannels(u, ch, nUnits, f) {
 function unitQuality(u, nUnits) {
   const phy = column(u, "phy_annotations");
   if (phy) return Array.from(toF64(phy), (x) => x >= 2);
+  const ibl = column(u, "ibl_quality_score"); // IBL: 1 = passes all three quality metrics
+  if (ibl) return Array.from(toF64(ibl), (x) => x >= 0.999);
   const lab = column(u, "quality") || column(u, "label") || column(u, "decoder_label");
   if (lab) return toStrings(lab).map((x) => /good|sua|single/i.test(x));
   return null;
@@ -287,7 +299,8 @@ function wheelSpeed(f) {
 }
 
 function pupilByName(f) {
-  const g = findSeries(get(f, "processing"), 0, (s) => /pupil|eye_area|eye.?diam/i.test(nameOf(s)) && s.keys().includes("data"))
+  const g = findSeries(get(f, "processing"), 0, (s) => /pupil.*diam.*smooth/i.test(nameOf(s)) && s.keys().includes("data"))
+    || findSeries(get(f, "processing"), 0, (s) => /pupil|eye_area|eye.?diam/i.test(nameOf(s)) && s.keys().includes("data"))
     || findSeries(get(f, "acquisition"), 0, (s) => /pupil|eye_area/i.test(nameOf(s)) && s.keys().includes("data"));
   if (!g) return null;
   const raw = toF64(values(g.get("data")));
@@ -297,71 +310,94 @@ function pupilByName(f) {
   return { t, d: area ? raw.map((x) => 2 * Math.sqrt(Math.max(0, x) / Math.PI)) : raw };
 }
 
-// trials of a left/right contrast task, and passive replays of the stimuli
-function taskStimuli(f) {
+// left/right contrast task (Steinmetz 2019, IBL) and its passive parts, as tables of
+// {table, starts, stops, cols: {contrast_left, contrast_right, choice, feedback}}.
+// choice: +1 left, -1 right, 0 none; feedback: +1 rewarded, -1 not.
+function contrastTables(f) {
   const out = [];
   const tr = get(f, "intervals/trials");
   if (isGroup(tr)) {
-    const k = tr.keys();
-    const onset = column(tr, "visual_stimulus_time") || column(tr, "stimOn_times") || column(tr, "stim_on_time");
-    const left = column(tr, "visual_stimulus_left_contrast") || column(tr, "contrastLeft") || column(tr, "contrast_left");
-    const right = column(tr, "visual_stimulus_right_contrast") || column(tr, "contrastRight") || column(tr, "contrast_right");
-    if (onset && (left || right)) {
-      const st = toF64(onset);
-      const end = toF64(column(tr, "response_time") || column(tr, "feedback_time") || column(tr, "stop_time") || []);
-      const L = toF64(left || new Array(st.length).fill(0)), R = toF64(right || new Array(st.length).fill(0));
-      const ok = [...st.keys()].filter((i) => Number.isFinite(st[i]));
-      out.push({
-        table: "task", starts: Float64Array.from(ok, (i) => st[i]),
-        stops: Float64Array.from(ok, (i) => (Number.isFinite(end[i]) && end[i] > st[i] ? end[i] : st[i] + 1)),
-        names: ok.map((i) => `left ${Math.round((L[i] || 0) * 100)}% · right ${Math.round((R[i] || 0) * 100)}%`),
-        change: null, omitted: null,
-      });
+    const col = (...names) => { for (const n of names) { const c = column(tr, n); if (c) return c; } return null; };
+    const onset = col("visual_stimulus_time", "stimOn_times", "stim_on_time", "gabor_stimulus_onset_time");
+    let L = col("visual_stimulus_left_contrast", "contrastLeft", "contrast_left");
+    let R = col("visual_stimulus_right_contrast", "contrastRight", "contrast_right");
+    L = L ? toF64(L) : null; R = R ? toF64(R) : null;
+    const gc = col("gabor_stimulus_contrast"), gs = col("gabor_stimulus_side");
+    if (!L && !R && gc && gs) { // IBL: one contrast in percent and its side
+      const c = toF64(gc), side = toStrings(gs);
+      L = c.map((x, i) => (side[i] === "left" ? x / 100 : 0));
+      R = c.map((x, i) => (side[i] === "right" ? x / 100 : 0));
     }
-    void k;
-  }
-  const pl = get(f, "stimulus/presentation/passive_left_contrast"), pr = get(f, "stimulus/presentation/passive_right_contrast");
-  if (isGroup(pl) && isGroup(pr) && pl.keys().includes("timestamps")) {
-    const t = toF64(values(pl.get("timestamps"))), L = toF64(values(pl.get("data"))), R = toF64(values(pr.get("data")));
-    out.push({
-      table: "passive", starts: t, stops: t.map((x) => x + 0.5),
-      names: Array.from(t, (_, i) => `left ${Math.round((L[i] || 0) * 100)}% · right ${Math.round((R[i] || 0) * 100)}%`),
-      change: null, omitted: null,
-    });
-  }
-  return out;
-}
-
-// left/right contrast task and passive replay, with choice and outcome per trial
-function taskDetails(f) {
-  const out = [];
-  const tr = get(f, "intervals/trials");
-  const col = (...names) => { for (const n of names) { const c = column(tr, n); if (c) return Array.from(toF64(c)); } return null; };
-  if (isGroup(tr)) {
-    const onset = col("visual_stimulus_time", "stimOn_times", "stim_on_time");
-    const left = col("visual_stimulus_left_contrast", "contrastLeft", "contrast_left");
-    const right = col("visual_stimulus_right_contrast", "contrastRight", "contrast_right");
-    if (onset && (left || right)) {
-      const end = col("response_time", "feedback_time", "stop_time") || [];
-      const ok = onset.map((_, i) => i).filter((i) => Number.isFinite(onset[i]));
-      const pickI = (a) => (a ? ok.map((i) => a[i]) : null);
+    if (onset && (L || R)) {
+      const st = toF64(onset);
+      const end = toF64(col("response_time", "choice_registration_time", "feedback_time", "gabor_stimulus_offset_time", "stop_time") || []);
+      let choice = col("response_choice", "choice");
+      choice = choice ? toF64(choice) : null;
+      const wc = col("mouse_wheel_choice");
+      if (!choice && wc) choice = Float64Array.from(toStrings(wc), (x) => (x === "clockwise" ? 1 : x === "counter_clockwise" ? -1 : 0));
+      let fb = col("feedback_type", "feedbackType");
+      fb = fb ? toF64(fb) : null;
+      const rw = col("is_mouse_rewarded");
+      if (!fb && rw) fb = Float64Array.from(toBool(rw), (x) => (x ? 1 : -1));
+      const ok = [...st.keys()].filter((i) => Number.isFinite(st[i]));
+      const pick = (a) => (a ? ok.map((i) => a[i]) : null);
       out.push({
-        table: "task", starts: ok.map((i) => onset[i]),
-        stops: ok.map((i) => (Number.isFinite(end[i]) && end[i] > onset[i] ? end[i] : onset[i] + 1)),
+        table: "task", starts: ok.map((i) => st[i]),
+        stops: ok.map((i) => (Number.isFinite(end[i]) && end[i] > st[i] ? end[i] : st[i] + 1)),
         cols: {
-          contrast_left: pickI(left) || ok.map(() => 0), contrast_right: pickI(right) || ok.map(() => 0),
-          choice: pickI(col("response_choice", "choice")), feedback: pickI(col("feedback_type", "feedbackType")),
+          contrast_left: pick(L) || ok.map(() => 0), contrast_right: pick(R) || ok.map(() => 0),
+          choice: pick(choice), feedback: pick(fb),
         },
       });
     }
   }
+  // Steinmetz passive replay
   const pl = get(f, "stimulus/presentation/passive_left_contrast"), pr = get(f, "stimulus/presentation/passive_right_contrast");
   if (isGroup(pl) && isGroup(pr) && pl.keys().includes("timestamps")) {
     const t = Array.from(toF64(values(pl.get("timestamps"))));
     out.push({ table: "passive", starts: t, stops: t.map((x) => x + 0.5),
       cols: { contrast_left: Array.from(toF64(values(pl.get("data")))), contrast_right: Array.from(toF64(values(pr.get("data")))) } });
   }
+  // IBL passive Gabor patches (position in degrees: < 0 left, > 0 right)
+  const gt = get(f, "processing/passive_protocol/gabor_table");
+  if (isGroup(gt) && gt.keys().includes("start_time")) {
+    const st = Array.from(toF64(column(gt, "start_time"))), sp = Array.from(toF64(column(gt, "stop_time") || st.map((x) => x + 0.3)));
+    const pos = toF64(column(gt, "position") || new Array(st.length).fill(0)), c = toF64(column(gt, "contrast") || new Array(st.length).fill(1));
+    const cc = (x) => (x > 1 ? x / 100 : x);
+    out.push({ table: "passive", starts: st, stops: sp,
+      cols: { contrast_left: st.map((_, i) => (pos[i] < 0 ? cc(c[i]) : 0)), contrast_right: st.map((_, i) => (pos[i] > 0 ? cc(c[i]) : 0)) } });
+  }
   return out;
+}
+
+const contrastName = (L, R) => `left ${Math.round((L || 0) * 100)}% · right ${Math.round((R || 0) * 100)}%`;
+
+// stimulus tables for the timeline (names only)
+function taskStimuli(f) {
+  const out = contrastTables(f).map((t) => ({
+    table: t.table, starts: Float64Array.from(t.starts), stops: Float64Array.from(t.stops),
+    names: t.starts.map((_, i) => contrastName(t.cols.contrast_left[i], t.cols.contrast_right[i])),
+    change: null, omitted: null,
+  }));
+  // IBL: passive tones / valve clicks / noise, and the spontaneous period
+  const rp = get(f, "processing/passive_protocol/passive_task_replay");
+  if (isGroup(rp) && rp.keys().includes("start_time")) {
+    const st = toF64(column(rp, "start_time")), sp = toF64(column(rp, "stop_time") || st.map((x) => x + 0.1));
+    const ty = toStrings(column(rp, "stim_type") || new Array(st.length).fill("replay"));
+    out.push({ table: "passive", starts: st, stops: sp, names: ty.map((x) => `passive ${x}`), change: null, omitted: null });
+  }
+  const pi = get(f, "processing/passive_protocol/passive_intervals");
+  if (isGroup(pi) && pi.keys().includes("start_time")) {
+    const st = toF64(column(pi, "start_time")), sp = toF64(column(pi, "stop_time")), nm = toStrings(column(pi, "protocol_name") || []);
+    const k = [...st.keys()].filter((i) => /spont/i.test(nm[i] || ""));
+    if (k.length) out.push({ table: "spontaneous", starts: Float64Array.from(k, (i) => st[i]), stops: Float64Array.from(k, (i) => sp[i]), names: k.map(() => "spontaneous"), change: null, omitted: null });
+  }
+  return out;
+}
+
+// left/right contrast task and passive replay, with choice and outcome per trial
+function taskDetails(f) {
+  return contrastTables(f);
 }
 
 // LFP stored inside the session file (one series per probe, or one for all):
@@ -393,6 +429,45 @@ function lfpSeriesInFile(f, ch) {
   visit(get(f, "acquisition"), 0);
   visit(get(f, "processing"), 0);
   return found;
+}
+
+// block means down to at most maxHz (scaled by k)
+function decimateMean(t, v, k, maxHz) {
+  const n = Math.min(t.length, v.length);
+  const span = n > 1 ? t[n - 1] - t[0] : 0;
+  const step = span > 0 ? Math.max(1, Math.floor(n / (span * maxHz))) : 1;
+  const m = Math.ceil(n / step), ot = new Float64Array(m), ov = new Float64Array(m);
+  for (let j = 0; j < m; j++) {
+    const a = j * step, b = Math.min(n, a + step);
+    let sv = 0, c = 0;
+    for (let i = a; i < b; i++) if (Number.isFinite(v[i])) { sv += v[i]; c++; }
+    ot[j] = (t[a] + t[b - 1]) / 2; ov[j] = c ? (sv / c) * k : NaN;
+  }
+  return { t: ot, v: ov };
+}
+
+// IBL files keep Allen acronyms (and CCF positions) in an anatomical localization
+// table that points at electrode rows; use them for the areas
+function ccfAcronyms(f, ch) {
+  let tb = null;
+  const look = (g, depth) => {
+    if (tb || !isGroup(g) || depth > 3) return;
+    for (const k of g.keys()) {
+      const s = get(g, k);
+      if (!isGroup(s)) continue;
+      if (/ccf/i.test(k) && s.keys().includes("brain_region") && s.keys().includes("localized_entity")) { tb = s; return; }
+      look(s, depth + 1);
+    }
+  };
+  look(get(f, "general"), 0);
+  if (!tb) return;
+  const rows = toF64(column(tb, "localized_entity")), reg = toStrings(column(tb, "brain_region"));
+  const n = ch.ids.length;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], a = reg[i];
+    if (!(r >= 0 && r < n) || !a) continue;
+    ch.areas[r] = /out-of-atlas|^void$/i.test(a) ? "" : a;
+  }
 }
 
 // ------------------------------------------------------------------ session file
@@ -455,6 +530,7 @@ function readCore(f, out) {
     vertical: Array.from(vertical),
     group_names: groupNames,
   };
+  ccfAcronyms(f, out.channels);
 
   // units (metadata only; spike times are downloaded separately)
   out._part = "units";
@@ -493,6 +569,14 @@ function readBehaviour(f, out, soft) {
 }
 
 function readRunning(f) {
+  const wv = get(f, "processing/wheel/WheelVelocitySmoothed") || findSeries(get(f, "processing/wheel"), 0, (g) => /velocity/i.test(nameOf(g)) && g.keys().includes("data"));
+  if (isGroup(wv)) {
+    const raw = toF64(values(wv.get("data")));
+    const t = seriesTimes(wv, raw.length);
+    const unit = String(wv.get("data").attrs?.unit?.value ?? "rad/s");
+    const toCm = /rad/i.test(unit) ? 3.1 : /mm/i.test(unit) ? 0.1 : /^m/i.test(unit) ? 100 : 1;
+    return decimateMean(t, raw, toCm, 100);
+  }
   const runMod = get(f, "processing/running");
   let run = null;
   if (isGroup(runMod)) {
@@ -540,12 +624,25 @@ function readEvents(f, out) {
   const rewG = get(f, "processing/rewards/autorewarded") || get(f, "processing/rewards/volume");
   out.rewards = isGroup(rewG) && rewG.keys().includes("timestamps") ? toF64(values(rewG.get("timestamps"))) : null;
   if (!out.licks) {
-    const lk = findSeries(get(f, "processing"), 0, (g) => /lick/i.test(nameOf(g)) && g.keys().includes("timestamps"));
+    // any group named like licks that has timestamps (IBL stores them as events without data)
+    let lk = null;
+    const look = (g, depth) => {
+      if (lk || !isGroup(g) || depth > 3) return;
+      for (const k of g.keys()) {
+        const s = get(g, k);
+        if (!isGroup(s)) continue;
+        if (/lick/i.test(k) && s.keys().includes("timestamps")) { lk = s; return; }
+        look(s, depth + 1);
+      }
+    };
+    look(get(f, "processing"), 0);
     if (lk) out.licks = toF64(values(lk.get("timestamps")));
   }
   const trials = get(f, "intervals/trials");
   if (!out.rewards && isGroup(trials) && trials.keys().includes("feedback_time")) {
-    const ft = toF64(column(trials, "feedback_time")), fy = toF64(column(trials, "feedback_type") || new Array(ft.length).fill(1));
+    const ft = toF64(column(trials, "feedback_time"));
+    const rw = column(trials, "is_mouse_rewarded");
+    const fy = rw ? toBool(rw).map((x) => (x ? 1 : -1)) : toF64(column(trials, "feedback_type") || new Array(ft.length).fill(1));
     out.rewards = ft.filter((x, i) => Number.isFinite(x) && fy[i] > 0);
   }
 }

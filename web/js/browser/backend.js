@@ -41,6 +41,8 @@ const DATASETS = [
       { id: "000690", name: "Vision2Hippocampus" },
     ],
     description: "Allen Institute OpenScope projects recorded with Neuropixels (DANDI 001637 Predictive Processing, 001568 Cross-Species V2, 001417 Psycode, 000253 Global/Local Oddball, 000690 Vision2Hippocampus): experiments designed by other labs, run on the Allen pipeline." },
+  { key: "ibl", label: "IBL Brain-Wide Map", dandiset: "000409", minSize: 1e6, include: /desc-processed/,
+    description: "International Brain Laboratory Brain-Wide Map (DANDI 000409): Neuropixels recordings across almost the whole mouse brain, placed in the Allen atlas, while mice report on which side a grating appeared by turning a wheel; then passive replay. Only the processed files are used (spikes, wheel, pupil, licks, task). LFP is only in the very large raw files and is not loaded." },
 ];
 
 // every DANDI dataset behind one entry: [{id, name}]
@@ -52,7 +54,8 @@ async function datasetSessions(cfg) {
   for (const d of dandisetsOf(cfg)) {
     let assets;
     try { assets = await listAssets(d.id); } catch (e) { if (dandisetsOf(cfg).length === 1) throw e; continue; }
-    for (const s of sessionsFromAssets(assets, cfg.minSize)) out.push({ ...s, project: d.name, dandiset: d.id });
+    const use = cfg.include ? assets.filter((a) => cfg.include.test(a[1])) : assets;
+    for (const s of sessionsFromAssets(use, cfg.minSize)) out.push({ ...s, project: d.name, dandiset: d.id });
   }
   return out;
 }
