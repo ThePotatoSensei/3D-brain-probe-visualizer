@@ -616,6 +616,8 @@ function autoFetchLfp(missing) {
 async function openSession(dataset, id, { keepView = false, retried = false } = {}) {
   const want = `${dataset}/${id}`;
   pendingOpen = want;
+  // fetch the brain outline while the session info is read, so the brain appears with it
+  if (!keepView) api.meshes(dataset, "").catch(() => {});
   let meta, overview;
   try {
     [meta, overview] = await Promise.all([api.meta(dataset, id), api.overview(dataset, id)]);

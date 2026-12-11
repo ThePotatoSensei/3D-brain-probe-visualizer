@@ -49,30 +49,43 @@ export async function showDownloadPlan(ctx) {
   }
   if (closed) return;
 
-  const lfpBytes = sz.lfp.reduce((t, p) => t + (p.bytes || 0), 0);
-  const info = sz.infoBytes || 2e6;
-  const rest = Math.max(0, sz.total - info - sz.spikes.bytes - lfpBytes);
-  const parts = [
-    { key: "info", name: "Session info", note: "probes, channels, behaviour, stimuli", bytes: info, color: "#4cc2ff", status: "on this device" },
-    { key: "spikes", name: "Spike times", note: `${(sz.spikes.count / 1e6).toFixed(sz.spikes.count < 1e7 ? 1 : 0)} million spikes`, bytes: sz.spikes.bytes, color: "#b38bfa", status: "" },
-    { key: "lfp", name: "LFP", note: sz.lfp.length ? `${sz.lfp.length} probe${sz.lfp.length === 1 ? "" : "s"} × ${fmtDur(Math.max(...sz.lfp.map((p) => p.seconds || 0)))}` : "none in these files", bytes: lfpBytes, color: "#7bd389", status: "" },
-    { key: "rest", name: "Everything else", note: "raw 30 kHz recordings, video, extra tables: not used by this viewer, never downloaded", bytes: rest, color: "#3a4556", status: "not needed" },
-  ];
-
-  // proportions of the files, with a minimum width so small parts stay visible
-  const bar = h("div", { class: "plan-bar" }, ...parts.filter((p) => p.bytes > 0).map((p) =>
-    h("div", { class: "seg", title: `${p.name}: ${fmtBytes(p.bytes)}`, style: { flexGrow: String(Math.max(p.bytes / Math.max(1, sz.total), 0.015)), background: p.color } })));
-  const legend = h("div", { class: "plan-legend" });
+  // the file sizes and the bar; drawn again when the probes' LFP files have been measured
+  const top = h("div", {});
   const spikeStatus = h("span", { class: "plan-status" });
   const lfpStatus = h("span", { class: "plan-status" });
-  for (const p of parts) {
-    if (!p.bytes && p.key !== "lfp") continue;
-    legend.append(h("div", { class: "pl-row" },
-      h("span", { class: "dot", style: { background: p.color } }),
-      h("span", { class: "pl-name" }, p.name),
-      h("span", { class: "pl-size" }, p.bytes ? `≈ ${fmtBytes(p.bytes)}` : "–"),
-      h("span", { class: "pl-note" }, p.note),
-      p.key === "spikes" ? spikeStatus : p.key === "lfp" ? lfpStatus : h("span", { class: "plan-status" }, p.status)));
+  function drawTop() {
+    const pending = sz.lfp.some((p) => p.bytes == null);
+    const lfpBytes = sz.lfp.reduce((t, p) => t + (p.bytes || 0), 0);
+    const info = sz.infoBytes || 2e6;
+    const rest = Math.max(0, sz.total - info - sz.spikes.bytes - lfpBytes);
+    const parts = [
+      { key: "info", name: "Session info", note: "probes, channels, behaviour, stimuli", bytes: info, color: "#4cc2ff", status: "on this device" },
+      { key: "spikes", name: "Spike times", note: `${(sz.spikes.count / 1e6).toFixed(sz.spikes.count < 1e7 ? 1 : 0)} million spikes`, bytes: sz.spikes.bytes, color: "#b38bfa", status: "" },
+      { key: "lfp", name: "LFP", note: sz.lfp.length ? `${sz.lfp.length} probe${sz.lfp.length === 1 ? "" : "s"} × ${fmtDur(Math.max(...sz.lfp.map((p) => p.seconds || 0)))}` : "none in these files", bytes: lfpBytes, color: "#7bd389", status: "" },
+      { key: "rest", name: "Everything else", note: "raw 30 kHz recordings, video, extra tables: not used by this viewer, never downloaded", bytes: rest, color: "#3a4556", status: "not needed" },
+    ];
+    // proportions of the files, with a minimum width so small parts stay visible
+    const bar = h("div", { class: "plan-bar" }, ...parts.filter((p) => p.bytes > 0).map((p) =>
+      h("div", { class: "seg", title: `${p.name}: ${fmtBytes(p.bytes)}`, style: { flexGrow: String(Math.max(p.bytes / Math.max(1, sz.total), 0.015)), background: p.color } })));
+    const legend = h("div", { class: "plan-legend" });
+    for (const p of parts) {
+      if (!p.bytes && p.key !== "lfp") continue;
+      const size = p.key === "lfp" && pending ? "measuring…" : p.bytes ? `≈ ${fmtBytes(p.bytes)}` : "–";
+      legend.append(h("div", { class: "pl-row" },
+        h("span", { class: "dot", style: { background: p.color } }),
+        h("span", { class: "pl-name" }, p.name),
+        h("span", { class: "pl-size" }, size),
+        h("span", { class: "pl-note" }, p.note),
+        p.key === "spikes" ? spikeStatus : p.key === "lfp" ? lfpStatus : h("span", { class: "plan-status" }, p.status)));
+    }
+    top.replaceChildren(
+      h("p", { class: "plan-intro" },
+        `The files of this session on DANDI are ${fmtBytes(sz.total)}. Only the session info (${fmtBytes(info)}) has been downloaded, so you can already look around.${!pending && rest > sz.total / 2 ? ` Most of the files (${fmtBytes(rest)}) are raw recordings this viewer does not use.` : ""} Choose below what else to keep on this device: nothing else downloads until you do.`),
+      bar, legend);
+  }
+  drawTop();
+  if (sz.lfp.some((p) => !p.measured)) {
+    api.sessionSizes(ctx.ds, ctx.sid, { measure: true }).then((s2) => { if (!closed) { sz.lfp = s2.lfp; drawTop(); } }).catch(() => {});
   }
 
   // spike times: all or nothing (in the files they are stored neuron by neuron, not by time)
@@ -114,9 +127,7 @@ export async function showDownloadPlan(ctx) {
     h("div", { class: "plan-head" },
       h("div", {}, h("div", { class: "plan-title" }, "What to download"), h("div", { class: "muted" }, ctx.meta.label)),
       h("button", { class: "fp-close", title: "Close", "aria-label": "Close", onclick: close }, "✕")),
-    h("p", { class: "plan-intro" },
-      `The files of this session on DANDI are ${fmtBytes(sz.total)}. Only the session info (${fmtBytes(info)}) has been downloaded, so you can already look around.${rest > sz.total / 2 ? ` Most of the files (${fmtBytes(rest)}) are raw recordings this viewer does not use.` : ""} Choose below what else to keep on this device: nothing else downloads until you do.`),
-    bar, legend, spikeBox, lfpBox,
+    top, spikeBox, lfpBox,
     h("div", { class: "plan-foot" },
       h("span", { class: "muted small" }, "You can come back here any time: Sessions tab → “What to download”."),
       h("button", { class: "btn", onclick: close }, "Done")));

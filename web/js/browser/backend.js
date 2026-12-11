@@ -353,7 +353,24 @@ async function doOpen(ds, sid) {
     },
   };
   const session = new BrowserSession(record, services);
-  current = { key, record, session, spikes, lfpWorkers, blocks, viewWorker, downloader: null };
+  // what each probe's LFP file holds (channels, samples): read once, all probes at the same time
+  const lfpMeta = new Map(), lfpMetaDone = new Map();
+  const probeLfp = (pid) => {
+    pid = Number(pid);
+    if (!lfpMeta.has(pid)) {
+      const work = (async () => {
+        const w = viewWorker(pid);
+        await w.ready;
+        return w.call("lfpInfo", { key: "lfp" });
+      })();
+      const limit = new Promise((_, no) => setTimeout(() => no(new Error("the file took too long to answer")), 60000));
+      lfpMeta.set(pid, Promise.race([work, limit])
+        .catch((e) => ({ error: e.message }))
+        .then((info) => { if (!info.error) lfpMetaDone.set(pid, info); return info; }));
+    }
+    return lfpMeta.get(pid);
+  };
+  current = { key, record, session, spikes, lfpWorkers, blocks, viewWorker, probeLfp, lfpMetaDone, downloader: null };
   // spike times download only when chosen (or when a download had already started before this choice existed)
   const plan = ds === "demo" ? { spikes: true } : getPlan(key);
   let wanted = plan?.spikes;
@@ -476,21 +493,25 @@ function demoStimulus(tables) {
 
 // ------------------------------------------------------------------ meshes
 const meshCache = new Map();
-async function loadMesh(folder, entry) {
+const meshIndex = new Map();
+function loadMesh(folder, entry) {
   const key = `${folder}/${entry.file}`;
-  if (meshCache.has(key)) return meshCache.get(key);
-  const r = await fetch(new URL(`${folder}/${entry.file}`, base));
-  if (!r.ok) throw new Error(`mesh ${entry.acronym} missing`);
-  const buf = await r.arrayBuffer();
-  const head = new Uint32Array(buf, 0, 2);
-  const nv = head[0], nf = head[1];
-  const m = {
-    acronym: entry.acronym, name: entry.name, color: entry.color,
-    vertices: new Float32Array(buf, 8, nv * 3),
-    faces: new Uint32Array(buf, 8 + nv * 12, nf * 3),
-  };
-  meshCache.set(key, m);
-  return m;
+  // the promise is kept, so a mesh asked for twice at the same time is fetched once
+  if (!meshCache.has(key)) {
+    meshCache.set(key, (async () => {
+      const r = await fetch(new URL(`${folder}/${entry.file}`, base));
+      if (!r.ok) throw new Error(`mesh ${entry.acronym} missing`);
+      const buf = await r.arrayBuffer();
+      const head = new Uint32Array(buf, 0, 2);
+      const nv = head[0], nf = head[1];
+      return {
+        acronym: entry.acronym, name: entry.name, color: entry.color,
+        vertices: new Float32Array(buf, 8, nv * 3),
+        faces: new Uint32Array(buf, 8 + nv * 12, nf * 3),
+      };
+    })().catch((e) => { meshCache.delete(key); throw e; }));
+  }
+  return meshCache.get(key);
 }
 
 // for the console and tests
@@ -666,24 +687,27 @@ export const browserApi = {
     return { removed };
   },
 
-  // what this session is made of on DANDI and what is on this device, for "What to download"
-  async sessionSizes(ds, sid) {
+  // what this session is made of on DANDI and what is on this device, for "What to download".
+  // Answers at once from what is known; {measure: true} also opens the probes' LFP files
+  // (all at the same time) for their exact length and channel count.
+  async sessionSizes(ds, sid, { measure = false } = {}) {
     const cur = await openSession(ds, sid);
     const rec = cur.record;
     const sessionFile = rec.size || 0;
-    const sepFiles = (rec.probes || []).filter((p) => p.url && p.url !== rec.sessionUrl);
+    const withLfp = (rec.probes || []).filter((p) => p.url);
+    const sepFiles = withLfp.filter((p) => p.url !== rec.sessionUrl);
     const probeFiles = sepFiles.reduce((t, p) => t + (p.size || 0), 0);
     const spikeTotal = rec.info.units?.spike_total || 0;
     const prog = await cur.spikes.progress();
-    const lfp = [];
-    for (const p of rec.probes || []) {
-      if (!p.url) continue;
-      let info = null;
-      try { const w = cur.viewWorker(p.id); await w.ready; info = await w.call("lfpInfo", { key: "lfp" }); } catch (e) { info = { error: e.message }; }
+    if (measure) await Promise.all(withLfp.map((p) => cur.probeLfp(p.id)));
+    const lfp = withLfp.map((p) => {
+      const pid = Number(p.id), info = cur.lfpMetaDone.get(pid) || null;
       const n = info?.n || 0, nch = info?.nch || 0, fs = info?.fs || 1250;
-      lfp.push({ id: Number(p.id), name: p.name, seconds: n / fs, nch, fs, bytes: p.url !== rec.sessionUrl && p.size ? p.size : n * nch * 2,
-        stored: cur.blocks.storedFor(Number(p.id)), error: info?.error || null });
-    }
+      const separate = p.url !== rec.sessionUrl && p.size;
+      return { id: pid, name: p.name, seconds: info ? n / fs : cur.session.duration, nch: info ? nch : null, fs,
+        bytes: separate ? p.size : info ? n * nch * 2 : null, measured: !!info,
+        stored: cur.blocks.storedFor(pid), error: null };
+    });
     return {
       total: sessionFile + probeFiles, sessionFile, probeFiles, infoBytes: rec.infoBytes || null,
       spikes: { count: spikeTotal, bytes: spikeTotal * 8, fraction: prog.fraction, complete: prog.complete, wanted: prog.wanted, persistent: prog.persistent },
@@ -707,10 +731,10 @@ export const browserApi = {
   async lfpPlan(ds, sid) {
     const cur = await openSession(ds, sid);
     const probes = [];
-    for (const p of cur.record.probes) {
-      if (!p.url) continue;
-      let info = null;
-      try { const w = cur.viewWorker(p.id); await w.ready; info = await w.call("lfpInfo", { key: "lfp" }); } catch (e) { info = { error: e.message }; }
+    const withLfp = cur.record.probes.filter((p) => p.url);
+    const infos = await Promise.all(withLfp.map((p) => cur.probeLfp(p.id)));
+    for (const [k, p] of withLfp.entries()) {
+      const info = infos[k];
       probes.push({ id: Number(p.id), name: p.name, nch: info?.nch ?? null, ids: info?.ids ?? [], fs: info?.fs ?? 1250,
         error: info?.error || null, stored: cur.blocks.storedFor(Number(p.id)),
         stored_ks: [...(cur.blocks.stored.get(Number(p.id))?.keys() || [])] });
@@ -892,21 +916,32 @@ export const browserApi = {
     const folder = ds === "demo" ? "demo/meshes" : "atlas";
     let index;
     try {
-      const r = await fetch(new URL(`${folder}/index.json`, base));
-      if (!r.ok) throw new Error();
-      index = await r.json();
+      if (!meshIndex.has(folder)) {
+        meshIndex.set(folder, fetch(new URL(`${folder}/index.json`, base)).then((r) => { if (!r.ok) throw new Error(); return r.json(); }));
+      }
+      index = await meshIndex.get(folder);
     } catch {
+      meshIndex.delete(folder);
       return { meshes: [], missing: [{ acronym: "root", reason: "brain meshes are not part of this website build yet" }] };
     }
     // layers and sub-parts (DG-mo, VISp2/3, LGd-co) have no outline of their own: use the parent's
     const parentOf = (a) => [a, a.replace(/\d.*$/, ""), a.replace(/-[^-]*$/, ""), a.replace(/[-\d].*$/, "")].find((x) => x && index[x]) || a;
     const wanted = ["root", ...String(areas || "").split(",").filter(Boolean).map(parentOf)];
-    const out = [], missing = [];
+    const missing = [], entries = [];
     for (const a of [...new Set(wanted)]) {
-      const entry = index[a];
-      if (!entry) { if (a !== "root") missing.push({ acronym: a, reason: "no mesh for this area" }); continue; }
-      try { out.push(await loadMesh(folder, entry)); } catch (e) { missing.push({ acronym: a, reason: e.message }); }
+      if (index[a]) entries.push(index[a]);
+      else if (a !== "root") missing.push({ acronym: a, reason: "no mesh for this area" });
     }
-    return { meshes: out, missing };
+    // six at a time (one by one took long for sessions with many areas)
+    const out = new Array(entries.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < entries.length) {
+        const k = next++;
+        try { out[k] = await loadMesh(folder, entries[k]); } catch (e) { missing.push({ acronym: entries[k].acronym, reason: e.message }); }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker));
+    return { meshes: out.filter(Boolean), missing };
   },
 };

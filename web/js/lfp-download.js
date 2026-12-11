@@ -36,6 +36,12 @@ export function lfpDownloadCard(ctx) {
   const D = meta.duration;
   const el = h("div", { class: "card lfp-dl" }, h("b", {}, "Keep LFP on this device"), h("div", { class: "muted" }, "Checking the probe files…"));
   let plan = null, job = null, timer = null, jobStart = 0, measuring = false;
+  // the connection test downloads ~30 s of LFP: in the "What to download" window it waits
+  // until a choice is changed, so just opening the window starts no download
+  let touched = !ctx.embedded;
+  const touch = () => { if (!touched) { touched = true; measure(); } };
+  el.addEventListener("change", touch);
+  el.addEventListener("input", touch);
   const estEl = h("div", { class: "lfp-est" });
 
   // ----- choices
@@ -107,7 +113,7 @@ export function lfpDownloadCard(ctx) {
   }
 
   async function measure() {
-    if (measuring || plan.speed) return;
+    if (measuring || !plan || plan.speed) return;
     const p = plan.probes.find((x) => state.probes.has(x.id) && x.nch) || plan.probes.find((x) => x.nch);
     if (!p) return;
     measuring = true;
@@ -205,7 +211,7 @@ export function lfpDownloadCard(ctx) {
     rows.push(estEl, h("div", { class: "row", style: { marginTop: "6px" } }, go));
     el.replaceChildren(...rows);
     updateEstimate();
-    measure();
+    if (touched) measure();
   }
 
   function timeLeft(frac) {
