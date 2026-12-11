@@ -389,3 +389,51 @@ details.fold.plain { background: transparent; }
   .pl-row { grid-template-columns: 12px 1fr auto; }
   .pl-row .pl-note { grid-column: 2 / -1; }
 }
+
+/* ------------------------------------------------------------ Python window */
+.py-panel {
+  position: fixed; z-index: 25; display: flex; flex-direction: column; min-width: 320px; min-height: 220px;
+  background: #0d121bf7; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 12px 40px #000a;
+  resize: both; overflow: hidden;
+}
+.py-panel[hidden] { display: none; }
+.py-head { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; border-bottom: 1px solid var(--line); cursor: move; user-select: none; touch-action: none; }
+.py-status { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.py-tools { display: flex; align-items: center; gap: 2px; }
+.py-head .fp-close { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 6px; font-size: 13px; }
+.py-exwrap { position: relative; }
+.py-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 2; width: 270px; max-height: 60vh; overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 30px #000b; padding: 4px; cursor: default;
+}
+.py-menu[hidden] { display: none; }
+.py-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 6px 8px; cursor: pointer; }
+.py-menu button:hover, .py-menu button:focus-visible { background: var(--panel-2); }
+.py-menu b { display: block; font-weight: 600; }
+.py-menu span { display: block; color: var(--muted); font-size: 11px; }
+.py-log { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px; font: 12px/1.45 var(--mono); }
+.py-log pre { margin: 0 0 6px; white-space: pre-wrap; word-break: break-word; font: inherit; }
+.py-log .py-in { color: #9fb3c8; border-left: 2px solid #2a6b99; padding-left: 8px; cursor: pointer; }
+.py-log .py-in.running { border-left-color: var(--accent-2); }
+.py-log .py-in:hover { background: #ffffff08; }
+.py-log .py-res { color: var(--text); white-space: pre; overflow-x: auto; }
+.py-log .py-warn { color: var(--accent-2); }
+.py-log .py-error { color: var(--danger); }
+.py-log .py-note { color: var(--muted); font-family: var(--font); }
+.py-fig { position: relative; margin: 2px 0 8px; }
+.py-fig img { display: block; max-width: 100%; border-radius: 4px; background: #fff; }
+.py-fig .py-save { position: absolute; right: 6px; top: 6px; font: 11px var(--font); color: #222; background: #ffffffd0; padding: 1px 6px; border-radius: 4px; text-decoration: none; opacity: 0; }
+.py-fig:hover .py-save, .py-fig .py-save:focus { opacity: 1; }
+.py-edit { display: flex; gap: 6px; padding: 6px; border-top: 1px solid var(--line); }
+.py-input {
+  flex: 1; resize: none; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 8px; font: 12px/1.45 var(--mono); tab-size: 4;
+}
+.py-input:focus { outline: none; border-color: var(--accent); }
+.py-side { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+.py-hint { color: var(--muted); font-size: 10px; text-align: center; }
+@media (max-width: 699px) {
+  .py-panel { left: 0 !important; right: 0; bottom: 0; top: auto !important; width: auto !important; height: 62vh !important; border-radius: 10px 10px 0 0; resize: none; min-width: 0; }
+  .py-head { cursor: default; }
+  .py-hint { display: none; }
+}

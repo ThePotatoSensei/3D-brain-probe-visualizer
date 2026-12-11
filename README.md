@@ -21,6 +21,7 @@ A web page for exploring public Neuropixels recordings (Allen Institute, OpenSco
 - **Channel selection, in both views.** All channels, one probe, one brain area, one channel or a custom set (click dots in 3D or tick them in a list). The 3D view and the traces can share a selection or keep their own.
 - **Timeline and bookmarks.** A whole-session timeline with stimulus blocks, running speed and population rate. Click or drag to move, scroll to zoom. Bookmark moments with **B** and jump back to them.
 - **Playback.** Play at 0.05× to 5×, jump to the next stimulus onset, image change, reward, lick, session part or bookmark, or type a time to go to.
+- **Python in the browser (website).** The **Python** button opens a console where the open session is ready to analyse with numpy, pandas, matplotlib, scipy and scikit-learn, without installing anything. Eight ready-made examples (firing rates by area, a raster, stimulus responses, running vs firing, LFP spectrum, choice decoding, finding population bursts) are a starting point, and code can move the time cursor, add bookmarks and select areas. See [Python in the browser](#python-in-the-browser).
 - **Lots of settings.** Brain and area opacity, per-area colour and visibility, dot sizes, a cut plane, colour map, brightness, time resolution, a quality filter for neurons, trace window, LFP filter band, which rows to show, row height and more. Save and load everything as a JSON **preset**.
 - **Runs anywhere you can open a browser.** The server can run on your laptop or on a home server; any device that can reach it opens the page. It works fully offline once the data is cached (brain meshes included).
 
@@ -36,6 +37,26 @@ The website is only the viewer: your browser reads the recordings straight from 
 - **Cache tab:** shows what is stored and deletes it, per session or in bulk.
 
 It works on phones and tablets too. LFP needs an internet connection; spikes and session info work offline once stored. The site rebuilds itself from this repository on every push (see `.github/workflows/website.yml`), including the Allen brain meshes, which GitHub's build machines download from the Allen Institute.
+
+## Python in the browser
+
+On the website, **Show → Python** (over the 3D view) opens a small console. Python runs in your browser with [Pyodide](https://pyodide.org) (downloaded from its CDN the first time, about 25 MB, then kept by the browser). Nothing is sent anywhere. Shift+Enter runs a cell, ↑/↓ go through earlier cells, **Examples** inserts and runs a ready-made analysis, and **Stop** restarts Python, which also clears its variables.
+
+These are ready in every cell:
+
+| Name | What it is |
+| --- | --- |
+| `session.units` | one row per neuron: probe, peak channel, area, `good` (passes the quality filter), average `rate`, depth and position, quality metrics |
+| `session.channels`, `session.probes`, `session.parts` | channels with areas and positions; probes (and whether they have LFP); the parts of the session |
+| `session.running`, `session.pupil`, `session.events` | running speed (cm/s), pupil size, and arrays of stimulus onsets, licks, rewards… |
+| `await session.spikes(units, t0, t1)` | `{unit id: spike times}`; needs the spike times on the device ("What to download") |
+| `await session.lfp(probe, t0, t1, channels)` | LFP in µV (`.t`, `.data` channels × samples, `.channels`, `.fs`), up to 120 s per call |
+| `await session.stimulus()`, `await session.trials()` | stimulus tables as DataFrames; the wheel task's trials (contrasts, choice, feedback) |
+| `viewer.time`, `viewer.window` | the time cursor and trace window when the cell started |
+| `viewer.goto(t)`, `viewer.bookmark(t, "note")`, `viewer.select_area("CA1")` | control the viewer |
+| `bin_spikes(spikes, t0, t1, dt)`, `psth(times, events, window, dt)` | helpers; `np`, `pd`, `plt` are imported |
+
+Other Pyodide packages (scipy, scikit-learn, statsmodels…) load when a cell imports them. Figures appear when the cell finishes (or at `plt.show()`) and can be saved as PNG. `guide()` prints this list. Python in the browser is 32-bit: very large arrays (hundreds of MB) do not fit, and some functions need data in pieces (the LFP example computes spectra one channel at a time). The code is in `web/js/python/` (`brainviz.py` is the `session`/`viewer` module, `examples.js` the examples). The Python server version does not have the console, since there you can use Python directly.
 
 ## Quick start with the Python server (demo, no Allen data)
 
@@ -155,7 +176,7 @@ Planned next:
 
 ## Credits
 
-Data: [Allen Institute](https://alleninstitute.org/) (Brain Observatory, OpenScope; atlas meshes from the Allen CCF), Steinmetz et al. 2019, and the [International Brain Laboratory](https://www.internationalbrainlab.com/), all through the [DANDI archive](https://dandiarchive.org); the Python server uses the [AllenSDK](https://github.com/AllenInstitute/AllenSDK). NWB reading in the browser: [h5wasm](https://github.com/usnistgov/h5wasm). 3D: [three.js](https://threejs.org/) (MIT). Plots: [uPlot](https://github.com/leeoniya/uPlot) (MIT).
+Data: [Allen Institute](https://alleninstitute.org/) (Brain Observatory, OpenScope; atlas meshes from the Allen CCF), Steinmetz et al. 2019, and the [International Brain Laboratory](https://www.internationalbrainlab.com/), all through the [DANDI archive](https://dandiarchive.org); the Python server uses the [AllenSDK](https://github.com/AllenInstitute/AllenSDK). NWB reading in the browser: [h5wasm](https://github.com/usnistgov/h5wasm). Python in the browser: [Pyodide](https://pyodide.org) (MPL-2.0), loaded from its CDN. 3D: [three.js](https://threejs.org/) (MIT). Plots: [uPlot](https://github.com/leeoniya/uPlot) (MIT).
 
 ## Privacy and usage counting
 

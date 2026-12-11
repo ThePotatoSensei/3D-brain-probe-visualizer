@@ -815,6 +815,74 @@ export const browserApi = {
     return cur.stimulus;
   },
 
+  // Raw data for the Python panel (web/js/python): whole tables and arrays, not the
+  // screen-sized pieces the views use.
+  async pyData(ds, sid, op, args = {}) {
+    const cur = await openSession(ds, sid);
+    const s = cur.session;
+    if (op === "info") {
+      return {
+        meta: await s.meta(),
+        running: { t: s.running.t, v: s.running.v },
+        pupil: s.pupil ? { t: s.pupil.t, d: s.pupil.d } : null,
+        events: s.events,
+      };
+    }
+    if (op === "stimulus") {
+      const st = await browserApi.stimulus(ds, sid);
+      return { tables: st.tables.map((t) => ({ table: t.table, starts: t.starts, stops: t.stops, cols: t.cols })) };
+    }
+    if (op === "spikes") {
+      const index = new Map(s.units.ids.map((id, k) => [Number(id), k]));
+      const ks = args.units.map((id) => index.get(Number(id)));
+      if (ks.some((k) => k === undefined)) throw new ApiError(404, "Unknown neuron id");
+      const r = await cur.spikes.times(ks, +args.t0, +args.t1);
+      const pr = await cur.spikes.progress();
+      return { ...r, fraction: pr.fraction, wanted: pr.wanted };
+    }
+    if (op === "lfp") {
+      const pid = Number(args.probe);
+      const probe = s.probes.find((p) => p.id === pid);
+      if (!probe?.lfp) throw new ApiError(404, `No LFP file for ${probe?.name || pid}`);
+      const t0 = Math.max(0, +args.t0), t1 = Math.min(+args.t1, s.duration);
+      const parts = [];
+      let ids = null, fs = 0;
+      // in 10 s pieces, keeping only the asked-for channels, so memory stays small
+      for (let a = t0; a < t1; a += 10) {
+        const L = await s.svc.lfp(pid, a, Math.min(t1, a + 10));
+        if (!L.t.length || !L.nch) continue;
+        const all = Array.from(L.ids, Number);
+        if (!ids) {
+          ids = args.channels ? args.channels.map(Number).filter((c) => all.includes(c)) : all;
+          if (!ids.length) throw new ApiError(404, "None of those channels has LFP on this probe (see session.channels)");
+          const bytes = ids.length * (t1 - t0) * (L.fs || 1250) * 4;
+          if (bytes > 120e6) {
+            throw new ApiError(413, `That is ${Math.round(bytes / 1e6)} MB of LFP; ask for fewer channels or a shorter time (up to ~120 MB per call).`);
+          }
+          fs = L.fs;
+        }
+        const col = new Map(all.map((id, j) => [id, j]));
+        parts.push({ t: L.t, n: L.t.length, cols: ids.map((id) => col.get(id)), data: L.data });
+      }
+      if (!ids) return { message: await s._noLfpMessage(pid, probe.name, t0, t1) };
+      const n = parts.reduce((x, p) => x + p.n, 0);
+      const t = new Float64Array(n), data = new Float32Array(ids.length * n);
+      let off = 0;
+      for (const p of parts) {
+        t.set(p.t, off);
+        p.cols.forEach((j, c) => {
+          const o = c * n + off;
+          if (j === undefined) { data.fill(NaN, o, o + p.n); return; }
+          const src = p.data.subarray(j * p.n, (j + 1) * p.n);
+          for (let i = 0; i < p.n; i++) data[o + i] = src[i] * 1e6; // volts -> µV
+        });
+        off += p.n;
+      }
+      return { t, data, ids: Float64Array.from(ids), fs };
+    }
+    throw new ApiError(400, `unknown request ${op}`);
+  },
+
   async meta(ds, sid) { return (await openSession(ds, sid)).session.meta(); },
   async overview(ds, sid) { return (await openSession(ds, sid)).session.overview(); },
   async traces(ds, sid, params) { return (await openSession(ds, sid)).session.traces(params); },

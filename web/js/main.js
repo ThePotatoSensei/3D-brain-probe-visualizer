@@ -1190,6 +1190,48 @@ $("#btn-stim").addEventListener("click", () => {
 });
 store.on(["time", "session", "settings"], updateStimulus);
 
+// ------------------------------------------------------------------ Python window
+// Python (Pyodide) with the open session's data; loaded the first time it is opened.
+let python = null;
+async function togglePython() {
+  if (!python) {
+    const { PythonPanel } = await import("./python-panel.js");
+    python = new PythonPanel({
+      api,
+      context: () => {
+        const s = store.get("session");
+        return s ? { key: `${s.dataset}/${s.id}`, dataset: s.dataset, id: s.id, time: store.get("time"), window: traceWindow() } : {};
+      },
+      onViewer: (m) => {
+        const s = store.get("session");
+        if (!s) return;
+        if (m.op === "goto") seek(m.t, { pause: true });
+        else if (m.op === "bookmark") {
+          const t = Math.min(duration(), Math.max(0, +m.t));
+          store.set({ bookmarks: [...store.get("bookmarks"), { id: Math.random().toString(36).slice(2, 9), t, label: m.label || "" }] });
+        } else if (m.op === "select") {
+          let sel = { ...DEFAULT_SELECTION };
+          if (m.mode === "area") {
+            if (!s.meta.channels.areas.includes(m.area)) throw new Error(`No channel in area ${m.area} in this session`);
+            sel = { ...sel, mode: "area", area: m.area };
+          } else if (m.mode === "probe") {
+            const p = s.meta.probes.find((x) => x.name === m.probe || String(x.id) === m.probe);
+            if (!p) throw new Error(`No probe named ${m.probe}`);
+            sel = { ...sel, mode: "probe", probe: p.id };
+          }
+          store.set({ sel3d: sel, selTraces: { ...sel } });
+        }
+      },
+      onClose: () => { python.hide(); $("#btn-python").classList.remove("active"); },
+    });
+  }
+  if (python.open) python.hide();
+  else { track("python", "Opened the Python window"); python.show(); }
+  $("#btn-python").classList.toggle("active", python.open);
+}
+$("#btn-python").addEventListener("click", () => togglePython().catch((e) => toast(`Python window: ${e.message}`, "error")));
+supports("pyData").then((ok) => { $("#btn-python").hidden = !ok; });
+
 // ------------------------------------------------------------------ start
 async function start() {
   const saved = storage.get("settings");
