@@ -856,7 +856,15 @@ const ops = {
     try { templates = readTemplates(f); } catch { /* none */ }
     return { tables: [...readStimulusDetails(f), ...contrastTables(f)], templates };
   },
-  lfpInfo({ key }) { const L = lfpInfo(key); return { n: L.n, nch: L.nch, ids: Array.from(L.ids), fs: L.rateGuess }; },
+  lfpInfo({ key }) {
+    const L = lfpInfo(key);
+    // the stretch of time the file covers
+    if (L.span == null) {
+      L.span = L.ts && L.n ? [num(L.ts.slice([[0, 1]])[0]), num(L.ts.slice([[L.n - 1, L.n]])[0])]
+        : [L.start, L.start + Math.max(0, L.n - 1) / L.rate];
+    }
+    return { n: L.n, nch: L.nch, ids: Array.from(L.ids), fs: L.rateGuess, span: L.span };
+  },
   lfp({ key, t0, t1 }) { const r = readLfp(key, t0, t1); trimCache(key); return r; },
   spikes({ key, start, stop }) {
     const st = files.get(key).get("units/spike_times");

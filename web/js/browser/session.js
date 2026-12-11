@@ -245,7 +245,7 @@ export class BrowserSession {
       const n = L.t.length;
       if (!n || !L.nch) {
         const probe = this.probes.find((p) => p.id === pid);
-        out.missing.push({ piece: `lfp_${pid}`, message: `The LFP file of ${probe?.name || pid} has no samples here`, channels: chans, permanent: true });
+        out.missing.push({ piece: `lfp_${pid}`, message: await this._noLfpMessage(pid, probe?.name || pid, t0, t1), channels: chans, permanent: true });
         continue;
       }
       const col = new Map(Array.from(L.ids, (id, j) => [Number(id), j]));
@@ -331,6 +331,16 @@ export class BrowserSession {
     }
     out.spikes = await this.svc.spikes.progress();
     return out;
+  }
+
+  // why a probe's LFP has nothing in [t0, t1]: outside the file's time span, or a gap in it
+  async _noLfpMessage(pid, name, t0, t1) {
+    let span = null;
+    try { span = await this.svc.lfpSpan?.(pid); } catch { /* unknown */ }
+    if (!span) return `No LFP from ${name} at this time`;
+    const fmt = (x) => { const m = Math.floor(x / 60), sec = x - m * 60; return `${m}:${sec.toFixed(0).padStart(2, "0")}`; };
+    if (t1 < span[0] || t0 > span[1]) return `No LFP from ${name} at this time: its LFP file covers ${fmt(span[0])} to ${fmt(span[1])} of the session`;
+    return `No LFP from ${name} here: its LFP file has a gap at this time (it covers ${fmt(span[0])} to ${fmt(span[1])} with interruptions)`;
   }
 
   _nearestColumn(chId, lfpIds) {

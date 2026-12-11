@@ -198,7 +198,9 @@ export class LfpBlocks {
       const k0 = run[0].k, k1 = run[run.length - 1].k;
       const full = await reader(pid, k0 * LFP_BLOCK_S, (k1 + 1) * LFP_BLOCK_S);
       for (const { k, want } of run) {
-        const part = assemble([full], k * LFP_BLOCK_S, (k + 1) * LFP_BLOCK_S);
+        const part = full.t.length ? assemble([full], k * LFP_BLOCK_S, (k + 1) * LFP_BLOCK_S) : full;
+        // nothing recorded in this block (before/after the LFP file, or a gap): store nothing
+        if (!part.t.length) { onBlock(0, true); continue; }
         const buf = encodeBlock(part, want);
         const size = buf.byteLength;
         await this.store.call("putBin", { dir: this.dir, name: blockName(pid, k), data: buf }, [buf]);

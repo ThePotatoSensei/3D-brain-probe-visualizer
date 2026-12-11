@@ -330,6 +330,14 @@ async function doOpen(ds, sid) {
   const services = {
     spikes,
     knownLfpIds: (pid) => lfpIds.get(pid) || null,
+    // first and last time in a probe's LFP file (null for the demo)
+    lfpSpan: async (pid) => {
+      const probe = probeOf(pid);
+      if (!probe || probe.demo || !probe.url) return null;
+      const w = viewWorker(pid);
+      await w.ready;
+      return (await w.call("lfpInfo", { key: "lfp" })).span || null;
+    },
     lfp: async (pid, t0, t1) => {
       const probe = probeOf(pid);
       if (!probe) throw new Error("no LFP file");
