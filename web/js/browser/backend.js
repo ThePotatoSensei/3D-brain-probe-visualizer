@@ -37,8 +37,10 @@ const DATASETS = [
       { id: "001637", name: "Predictive Processing" },
       { id: "001568", name: "Cross-Species V2" },
       { id: "001417", name: "Psycode" },
+      { id: "000253", name: "Global/Local Oddball" },
+      { id: "000690", name: "Vision2Hippocampus" },
     ],
-    description: "Allen Institute OpenScope projects recorded with Neuropixels (DANDI 001637 Predictive Processing, 001568 Cross-Species V2, 001417 Psycode): experiments designed by other labs, run on the Allen pipeline." },
+    description: "Allen Institute OpenScope projects recorded with Neuropixels (DANDI 001637 Predictive Processing, 001568 Cross-Species V2, 001417 Psycode, 000253 Global/Local Oddball, 000690 Vision2Hippocampus): experiments designed by other labs, run on the Allen pipeline." },
 ];
 
 // every DANDI dataset behind one entry: [{id, name}]
