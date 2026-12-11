@@ -41,7 +41,7 @@ export class BehaviourView {
     const speed = buf?.running ? valueAt(buf.running, t) : null;
 
     // eye
-    const cx = 64, cy = 54, rx = 52, ry = 30, iris = 26;
+    const cx = 54, cy = 56, rx = 46, ry = 28, iris = 24;
     ctx.save();
     ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, 2 * Math.PI); ctx.clip();
     ctx.fillStyle = "#d9d4cc"; ctx.fillRect(cx - rx, cy - ry, 2 * rx, 2 * ry);
@@ -62,7 +62,7 @@ export class BehaviourView {
     ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, 2 * Math.PI); ctx.stroke();
 
     // running speed bar
-    const bx = 128, by = 18, bw = 14, bh = 72, vmax = Math.max(20, (runMax || 5) * 6);
+    const bx = 110, by = 18, bw = 12, bh = 72, vmax = Math.max(20, (runMax || 5) * 6);
     ctx.fillStyle = "#1e2838"; ctx.fillRect(bx, by, bw, bh);
     if (Number.isFinite(speed)) {
       const f = Math.min(1, Math.max(0, speed / vmax));
@@ -78,15 +78,16 @@ export class BehaviourView {
     const ev = buf?.events || {};
     const lick = near(ev.licks, t, 0.15), reward = near(ev.rewards, t, 0.4);
     ctx.textAlign = "left"; ctx.font = "10px system-ui";
-    ctx.fillStyle = lick ? "#ffd166" : "#3a4556"; ctx.beginPath(); ctx.arc(160, 30, 5, 0, 2 * Math.PI); ctx.fill();
-    ctx.fillText("lick", 168, 34);
-    ctx.fillStyle = reward ? "#4cc2ff" : "#3a4556"; ctx.beginPath(); ctx.arc(160, 52, 5, 0, 2 * Math.PI); ctx.fill();
-    ctx.fillText("reward", 168, 56);
+    ctx.fillStyle = lick ? "#ffd166" : "#3a4556"; ctx.beginPath(); ctx.arc(140, 30, 5, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillText("lick", 148, 34);
+    ctx.fillStyle = reward ? "#4cc2ff" : "#3a4556"; ctx.beginPath(); ctx.arc(140, 52, 5, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillText("reward", 148, 56);
 
     const parts = [];
-    if (buf?.pupil) parts.push(blink ? "pupil: blink" : Number.isFinite(pupil) ? `pupil ${pupil.toFixed(1)}${range ? ` (session ${range[0].toFixed(0)}–${range[1].toFixed(0)})` : ""}` : "pupil: no value here");
-    else parts.push("no eye tracking in this session");
-    parts.push(Number.isFinite(speed) ? `running ${speed.toFixed(1)} cm/s` : "running: –");
+    if (buf?.pupil) parts.push(blink ? "pupil: blink" : Number.isFinite(pupil) ? `pupil ${pupil.toFixed(1)}` : "pupil: –");
+    else parts.push("no eye tracking");
+    parts.push(Number.isFinite(speed) ? `run ${speed.toFixed(1)} cm/s` : "run –");
     this.caption.textContent = parts.join(" · ");
+    this.caption.title = range ? `Pupil size of this session: ${range[0].toFixed(1)} (small) to ${range[1].toFixed(1)} (large); the drawing is scaled to that range.` : "";
   }
 }

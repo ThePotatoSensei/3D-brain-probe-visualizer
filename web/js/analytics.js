@@ -4,7 +4,20 @@
 // "LFP was downloaded", ...), each counted at most once per visit. Nothing about
 // the person, and no session or channel numbers.
 
+const OFF_KEY = "brainviz:nocount";
 const sent = new Set();
+
+// "don't count me": remembered on this device (e.g. the site's owner)
+export function countingOff() { try { return localStorage.getItem(OFF_KEY) === "1"; } catch { return false; } }
+export function setCountingOff(off) { try { off ? localStorage.setItem(OFF_KEY, "1") : localStorage.removeItem(OFF_KEY); } catch { /* private mode */ } }
+export const countingAvailable = () => !!document.querySelector("script[data-goatcounter]");
+
+// opening the site with #nocount (or GoatCounter's #toggle-goatcounter) switches it for this device
+if (/#(nocount|toggle-goatcounter)\b/.test(location.hash)) {
+  setCountingOff(!countingOff());
+  history.replaceState(null, "", location.pathname + location.search);
+  setTimeout(() => alert(countingOff() ? "Visits from this browser will not be counted any more." : "Visits from this browser are counted again."), 300);
+}
 const queue = [];
 let polling = null;
 
@@ -20,7 +33,7 @@ function flush() {
 }
 
 function send(item) {
-  if (!enabled()) return;
+  if (!enabled() || countingOff()) return;
   queue.push(item);
   if (flush() || polling) return;
   let tries = 0;

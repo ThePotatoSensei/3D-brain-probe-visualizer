@@ -1,5 +1,6 @@
 // Settings drawer: every visual option, bound to store.settings.
 
+import { countingAvailable, countingOff, setCountingOff } from "./analytics.js";
 import { COLORMAP_NAMES } from "./colormaps.js";
 import { DEFAULT_SETTINGS, store } from "./store.js";
 import { $, h } from "./util.js";
@@ -138,6 +139,15 @@ export class SettingsPanel {
       h("button", { class: "btn", onclick: () => this.onPresetSave() }, "Save preset"),
       h("button", { class: "btn", onclick: () => this.onPresetLoad() }, "Load preset"),
       h("button", { class: "btn ghost", onclick: () => { store.set({ settings: structuredClone(DEFAULT_SETTINGS) }); this.render(); } }, "Reset")));
+
+    if (countingAvailable()) {
+      parts.push(h("div", { class: "section-title" }, "Usage counting"));
+      const box = h("input", { type: "checkbox", checked: countingOff() });
+      box.addEventListener("change", () => setCountingOff(box.checked));
+      parts.push(h("label", { class: "field inline" }, h("span", {}, "Don't count my visits on this device"), box));
+      parts.push(h("p", { class: "muted", style: { fontSize: "11px", marginTop: "-2px" } },
+        "The website counts visits anonymously (no cookies). Tick this on each browser or phone you use yourself."));
+    }
 
     parts.push(h("div", { class: "section-title" }, "Something looks wrong?"));
     parts.push(h("p", { class: "muted", style: { fontSize: "11px", marginTop: "-2px" } },
