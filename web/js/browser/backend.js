@@ -563,7 +563,8 @@ export const browserApi = {
 
   async download(ds, sid, pieces) {
     const want = pieces.filter((k) => k === "session");
-    if (!want.length || (await storedSessions()).has(`${ds}/${sid}`)) return { job_id: null, cached: true };
+    // a saved record only counts if the current reader can use it (else read the file again)
+    if (!want.length || (await loadRecord(ds, sid))) return { job_id: null, cached: true };
     const id = startJob({ dataset: ds, session_id: sid, pieces: want }, (progress) =>
       (ds === "demo" ? downloadDemo(sid, progress) : downloadDandi(ds, sid, progress)));
     return { job_id: id, cached: false };

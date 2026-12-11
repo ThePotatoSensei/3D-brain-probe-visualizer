@@ -596,13 +596,17 @@ function autoFetchLfp(missing) {
   }
 }
 
-async function openSession(dataset, id, { keepView = false } = {}) {
+async function openSession(dataset, id, { keepView = false, retried = false } = {}) {
   const want = `${dataset}/${id}`;
   pendingOpen = want;
   let meta, overview;
   try {
     [meta, overview] = await Promise.all([api.meta(dataset, id), api.overview(dataset, id)]);
   } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && e.piece === "session" && retried) {
+      toast("The session file was downloaded but could not be opened. Settings → Copy diagnostics, and send it to the developer.", "error");
+      return;
+    }
     if (e instanceof ApiError && e.status === 409 && e.piece === "session") {
       // not on this computer yet: download it, then open it by itself
       showLoading(dataset, id);
@@ -614,7 +618,7 @@ async function openSession(dataset, id, { keepView = false } = {}) {
         return;
       }
       hideLoading();
-      if (pendingOpen === want) return openSession(dataset, id, { keepView });
+      if (pendingOpen === want) return openSession(dataset, id, { keepView, retried: true });
       return;
     }
     toast(`Could not open session: ${e.message}`, "error");
@@ -1131,6 +1135,8 @@ let stimFor = null;
 function updateStimulus() {
   const s = store.get("session"), on = store.get("settings").showStimulus;
   $("#btn-stim").classList.toggle("active", !!on);
+  $("#btn-stim").hidden = !s;
+  $("#btn-stim").closest(".view-bar").hidden = !s;
   const was = $("#stim-panel").hidden;
   $("#stim-panel").hidden = !(on && s);
   if (on && s && was) placeStim();

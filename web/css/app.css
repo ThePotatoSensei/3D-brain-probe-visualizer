@@ -361,3 +361,4 @@ details.fold.plain { background: transparent; }
   .stim-panel { top: 86px; }
   .behav-panel { top: 86px; }
 }
+.view-bar[hidden] { display: none; }
