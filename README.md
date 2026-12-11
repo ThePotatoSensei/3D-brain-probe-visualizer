@@ -8,7 +8,11 @@ A web page for exploring Allen Institute Neuropixels recordings. A translucent 3
 
 ## What it does
 
-- **Two Allen datasets, plus an offline demo.** Switch between [Visual Coding – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-coding-neuropixels) and [Visual Behavior – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-behavior-neuropixels) at the top. The **Demo** dataset is synthetic and works without internet, so every feature can be tried right away.
+- **Several datasets, plus an offline demo.** Switch between [Visual Coding – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-coding-neuropixels) and [Visual Behavior – Neuropixels](https://portal.brain-map.org/explore/circuits/visual-behavior-neuropixels) at the top; under **More datasets** (website):
+  - **Functional Connectivity** – the Visual Coding functional-connectivity stimulus set ([DANDI 000022](https://dandiarchive.org/dandiset/000022)).
+  - **Steinmetz 2019** – "Distributed coding of choice, action and engagement across the mouse brain" ([DANDI 000017](https://dandiarchive.org/dandiset/000017)): ~30,000 neurons in 42 regions during a left/right contrast task. Spikes, wheel, pupil, licks, trials; these files have no LFP.
+  - **OpenScope** – Allen OpenScope Neuropixels projects: Predictive Processing ([001637](https://dandiarchive.org/dandiset/001637)), Cross-Species V2 ([001568](https://dandiarchive.org/dandiset/001568)), Psycode ([001417](https://dandiarchive.org/dandiset/001417)).
+  The **Demo** dataset is synthetic and works without internet, so every feature can be tried right away.
 - **One click to open.** Click a session: if it is not on your computer yet, its session file (spikes, running, pupil, stimuli) downloads with a progress bar and the session opens by itself. Each probe's LFP file downloads the first time you look at that probe's traces or switch the glow to LFP (this can be turned off in Settings). Everything is stored in a local cache, so the next time it opens instantly.
 - **Cache manager.** See the size of every downloaded piece and delete pieces or whole sessions one by one or in bulk.
 - **3D brain.** Brain and brain-area meshes from the Allen CCF atlas, with probe shafts, channels and neurons (units) placed at their atlas coordinates. Channels light up by **spike rate** (default) or **LFP band power** (theta, gamma, ripple, …). The channels shown in the trace panel are marked in white.

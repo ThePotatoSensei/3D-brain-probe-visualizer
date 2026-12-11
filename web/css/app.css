@@ -281,3 +281,5 @@ body.traces-right .splitter { cursor: col-resize; }
 .float-panel.compact .cap { font-size: 10px; }
 .lfp-est { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 .lfp-est .big { font-weight: 600; }
+.seg .more-ds { background: transparent; border: 0; color: var(--muted); padding: 4px 8px; font: inherit; cursor: pointer; }
+.seg .more-ds.active { background: var(--panel-2); color: var(--text); border-radius: 6px; }

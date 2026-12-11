@@ -75,6 +75,9 @@ function get(f, path) {
 
 function isGroup(o) { return o && typeof o.keys === "function"; }
 
+// last part of a group's path ("/processing/behavior/lick_times" -> "lick_times")
+const nameOf = (g) => String(g?.path || g?.name || "").split("/").pop();
+
 function values(ds) {
   if (!ds) return null;
   const v = ds.value;
@@ -159,6 +162,188 @@ function seriesTimes(g, n) {
   return t;
 }
 
+// ------------------------------------------------------------------ other labs' layouts
+
+// Which channel each neuron sits on. Allen: peak_channel_id. Otherwise: the probe
+// of the neuron's electrodes plus its depth along the probe (cluster_depths), or
+// a peak_channel index into the electrode table.
+function unitChannels(u, ch, nUnits) {
+  const direct = column(u, "peak_channel_id");
+  if (direct) return toF64(direct);
+  const ids = ch.ids, probe = ch.probe_ids, vert = ch.vertical;
+  const out = new Float64Array(nUnits).fill(-1);
+  let unitProbe = null;
+  if (u.keys().includes("electrodes") && u.keys().includes("electrodes_index")) {
+    const reg = toF64(values(u.get("electrodes"))), ri = toF64(values(u.get("electrodes_index")));
+    unitProbe = Float64Array.from({ length: nUnits }, (_, k) => {
+      const a = k === 0 ? 0 : ri[k - 1];
+      return a < ri[k] ? probe[reg[a]] ?? -1 : -1;
+    });
+  }
+  const depth = column(u, "cluster_depths") || column(u, "depth") || column(u, "depths");
+  const peak = column(u, "peak_channel") || column(u, "peak_channel_index");
+  if (unitProbe && depth && vert.some(Number.isFinite)) {
+    const d = toF64(depth);
+    for (let k = 0; k < nUnits; k++) {
+      let best = -1, bd = Infinity;
+      for (let i = 0; i < ids.length; i++) {
+        if (probe[i] !== unitProbe[k] || !Number.isFinite(vert[i])) continue;
+        const e = Math.abs(vert[i] - d[k]);
+        if (e < bd) { bd = e; best = i; }
+      }
+      if (best >= 0) out[k] = ids[best];
+    }
+    return out;
+  }
+  if (peak) {
+    const pk = toF64(peak);
+    const oneBased = Math.max(...pk) >= ids.length; // MATLAB-made files count from 1
+    for (let k = 0; k < nUnits; k++) { const i = pk[k] - (oneBased ? 1 : 0); if (i >= 0 && i < ids.length) out[k] = ids[i]; }
+  }
+  return out;
+}
+
+// good / not good from a lab's own label, when there is one
+function unitQuality(u, nUnits) {
+  const phy = column(u, "phy_annotations");
+  if (phy) return Array.from(toF64(phy), (x) => x >= 2);
+  const lab = column(u, "quality") || column(u, "label") || column(u, "decoder_label");
+  if (lab) return toStrings(lab).map((x) => /good|sua|single/i.test(x));
+  return null;
+}
+
+// running speed from a wheel position (mm or cm) when there is no treadmill speed
+function wheelSpeed(f) {
+  const g = findSeries(get(f, "acquisition"), 0, (s) => /wheel/i.test(nameOf(s)) && s.keys().includes("data"))
+    || findSeries(get(f, "processing"), 0, (s) => /wheel/i.test(nameOf(s)) && /pos/i.test(nameOf(s)) && s.keys().includes("data"));
+  if (!g) return null;
+  const pos = toF64(values(g.get("data")));
+  if (pos.length < 10) return null;
+  const t = seriesTimes(g, pos.length);
+  const unit = String(g.get("data").attrs?.unit?.value ?? "mm").toLowerCase();
+  const toCm = unit.startsWith("mm") ? 0.1 : unit.startsWith("cm") ? 1 : unit.startsWith("m") ? 100 : 0.1;
+  // speed at 20 Hz from position changes over 0.1 s
+  const out = { t: [], v: [] };
+  let j = 0;
+  for (let tt = t[0] + 0.05; tt < t[t.length - 1] - 0.05; tt += 0.05) {
+    while (j < t.length - 1 && t[j] < tt - 0.05) j++;
+    let k = j;
+    while (k < t.length - 1 && t[k] < tt + 0.05) k++;
+    const dt = t[k] - t[j];
+    out.t.push(tt); out.v.push(dt > 0 ? Math.abs(pos[k] - pos[j]) * toCm / dt : 0);
+  }
+  return { t: Float64Array.from(out.t), v: Float64Array.from(out.v) };
+}
+
+function pupilByName(f) {
+  const g = findSeries(get(f, "processing"), 0, (s) => /pupil|eye_area|eye.?diam/i.test(nameOf(s)) && s.keys().includes("data"))
+    || findSeries(get(f, "acquisition"), 0, (s) => /pupil|eye_area/i.test(nameOf(s)) && s.keys().includes("data"));
+  if (!g) return null;
+  const raw = toF64(values(g.get("data")));
+  const t = seriesTimes(g, raw.length);
+  if (raw.length !== t.length) return null;
+  const area = /area/i.test(nameOf(g));
+  return { t, d: area ? raw.map((x) => 2 * Math.sqrt(Math.max(0, x) / Math.PI)) : raw };
+}
+
+// trials of a left/right contrast task, and passive replays of the stimuli
+function taskStimuli(f) {
+  const out = [];
+  const tr = get(f, "intervals/trials");
+  if (isGroup(tr)) {
+    const k = tr.keys();
+    const onset = column(tr, "visual_stimulus_time") || column(tr, "stimOn_times") || column(tr, "stim_on_time");
+    const left = column(tr, "visual_stimulus_left_contrast") || column(tr, "contrastLeft") || column(tr, "contrast_left");
+    const right = column(tr, "visual_stimulus_right_contrast") || column(tr, "contrastRight") || column(tr, "contrast_right");
+    if (onset && (left || right)) {
+      const st = toF64(onset);
+      const end = toF64(column(tr, "response_time") || column(tr, "feedback_time") || column(tr, "stop_time") || []);
+      const L = toF64(left || new Array(st.length).fill(0)), R = toF64(right || new Array(st.length).fill(0));
+      const ok = [...st.keys()].filter((i) => Number.isFinite(st[i]));
+      out.push({
+        table: "task", starts: Float64Array.from(ok, (i) => st[i]),
+        stops: Float64Array.from(ok, (i) => (Number.isFinite(end[i]) && end[i] > st[i] ? end[i] : st[i] + 1)),
+        names: ok.map((i) => `left ${Math.round((L[i] || 0) * 100)}% · right ${Math.round((R[i] || 0) * 100)}%`),
+        change: null, omitted: null,
+      });
+    }
+    void k;
+  }
+  const pl = get(f, "stimulus/presentation/passive_left_contrast"), pr = get(f, "stimulus/presentation/passive_right_contrast");
+  if (isGroup(pl) && isGroup(pr) && pl.keys().includes("timestamps")) {
+    const t = toF64(values(pl.get("timestamps"))), L = toF64(values(pl.get("data"))), R = toF64(values(pr.get("data")));
+    out.push({
+      table: "passive", starts: t, stops: t.map((x) => x + 0.5),
+      names: Array.from(t, (_, i) => `left ${Math.round((L[i] || 0) * 100)}% · right ${Math.round((R[i] || 0) * 100)}%`),
+      change: null, omitted: null,
+    });
+  }
+  return out;
+}
+
+// left/right contrast task and passive replay, with choice and outcome per trial
+function taskDetails(f) {
+  const out = [];
+  const tr = get(f, "intervals/trials");
+  const col = (...names) => { for (const n of names) { const c = column(tr, n); if (c) return Array.from(toF64(c)); } return null; };
+  if (isGroup(tr)) {
+    const onset = col("visual_stimulus_time", "stimOn_times", "stim_on_time");
+    const left = col("visual_stimulus_left_contrast", "contrastLeft", "contrast_left");
+    const right = col("visual_stimulus_right_contrast", "contrastRight", "contrast_right");
+    if (onset && (left || right)) {
+      const end = col("response_time", "feedback_time", "stop_time") || [];
+      const ok = onset.map((_, i) => i).filter((i) => Number.isFinite(onset[i]));
+      const pickI = (a) => (a ? ok.map((i) => a[i]) : null);
+      out.push({
+        table: "task", starts: ok.map((i) => onset[i]),
+        stops: ok.map((i) => (Number.isFinite(end[i]) && end[i] > onset[i] ? end[i] : onset[i] + 1)),
+        cols: {
+          contrast_left: pickI(left) || ok.map(() => 0), contrast_right: pickI(right) || ok.map(() => 0),
+          choice: pickI(col("response_choice", "choice")), feedback: pickI(col("feedback_type", "feedbackType")),
+        },
+      });
+    }
+  }
+  const pl = get(f, "stimulus/presentation/passive_left_contrast"), pr = get(f, "stimulus/presentation/passive_right_contrast");
+  if (isGroup(pl) && isGroup(pr) && pl.keys().includes("timestamps")) {
+    const t = Array.from(toF64(values(pl.get("timestamps"))));
+    out.push({ table: "passive", starts: t, stops: t.map((x) => x + 0.5),
+      cols: { contrast_left: Array.from(toF64(values(pl.get("data")))), contrast_right: Array.from(toF64(values(pr.get("data")))) } });
+  }
+  return out;
+}
+
+// LFP stored inside the session file (one series per probe, or one for all):
+// [{path, probes: [probe ids]}]
+function lfpSeriesInFile(f, ch) {
+  const found = [];
+  const seen = new Set();
+  const visit = (g, depth) => {
+    if (!isGroup(g) || depth > 4) return;
+    for (const k of g.keys()) {
+      const s = get(g, k);
+      if (!isGroup(s)) continue;
+      const keys = s.keys();
+      if (keys.includes("data") && keys.includes("electrodes")) {
+        const d = s.get("data");
+        if (!d.shape || d.shape.length !== 2) continue;
+        let rate = NaN;
+        if (keys.includes("starting_time")) rate = num(s.get("starting_time").attrs?.rate?.value ?? NaN);
+        const name = `${k} ${s.attrs?.description?.value ?? ""}`;
+        if (!(rate <= 5000 || /lfp|local field/i.test(name))) continue; // skip 30 kHz raw data
+        if (seen.has(s.path)) continue;
+        seen.add(s.path);
+        const reg = toF64(values(s.get("electrodes")));
+        const probes = [...new Set(Array.from(reg, (r) => ch.probe_ids[r]).filter((x) => x != null && x >= 0))];
+        found.push({ path: s.path, probes });
+      } else visit(s, depth + 1);
+    }
+  };
+  visit(get(f, "acquisition"), 0);
+  visit(get(f, "processing"), 0);
+  return found;
+}
+
 // ------------------------------------------------------------------ session file
 function readSession(f) {
   const out = {};
@@ -170,15 +355,41 @@ function readSession(f) {
   const ids = toF64(column(el, "id"));
   const n = ids.length;
   const pick = (...names) => { for (const nm of names) { const c = column(el, nm); if (c) return c; } return null; };
+  // first column (of several possible names) that holds real numbers: Allen uses
+  // x/y/z for atlas positions, other labs ccf_ap/ccf_dv/ccf_lr (x/y/z then NaN)
+  const pickNum = (...names) => {
+    for (const nm of names) {
+      const c = column(el, nm);
+      if (!c || c.length !== n) continue;
+      const v = toF64(c);
+      if (v.some((x) => Number.isFinite(x) && x > 0)) return v;
+    }
+    return new Float64Array(n).fill(NaN);
+  };
+  const groupNames = toStrings(pick("group_name") || new Array(n).fill(""));
+  // probes: Allen numbers them (probe_id); otherwise use the electrode group name
+  let probeIds = pick("probe_id") ? toF64(pick("probe_id")) : null;
+  if (!probeIds || probeIds.every((x) => !Number.isFinite(x) || x < 0)) {
+    const order = [...new Set(groupNames)];
+    probeIds = Float64Array.from(groupNames, (g) => order.indexOf(g));
+  }
+  // position along the shank (µm from the tip)
+  let vertical = pick("probe_vertical_position") ? toF64(pick("probe_vertical_position")) : null;
+  if (!vertical || vertical.every((x) => !Number.isFinite(x))) {
+    const sp = pick("site_position", "rel_y");
+    vertical = new Float64Array(n).fill(NaN);
+    if (sp && sp.length === 2 * n) for (let i = 0; i < n; i++) vertical[i] = num(sp[2 * i + 1]);
+    else if (sp && sp.length === n) for (let i = 0; i < n; i++) vertical[i] = num(sp[i]);
+  }
   out.channels = {
     ids: Array.from(ids),
-    probe_ids: Array.from(toF64(pick("probe_id") || new Array(n).fill(-1))),
-    ap: Array.from(toF64(pick("x", "anterior_posterior_ccf_coordinate") || new Array(n).fill(NaN))),
-    dv: Array.from(toF64(pick("y", "dorsal_ventral_ccf_coordinate") || new Array(n).fill(NaN))),
-    lr: Array.from(toF64(pick("z", "left_right_ccf_coordinate") || new Array(n).fill(NaN))),
-    areas: toStrings(pick("location", "structure_acronym", "ecephys_structure_acronym") || new Array(n).fill("")).map((a) => (a === "None" || a === "nan" ? "" : a)),
-    vertical: Array.from(toF64(pick("probe_vertical_position") || new Array(n).fill(NaN))),
-    group_names: toStrings(pick("group_name") || new Array(n).fill("")),
+    probe_ids: Array.from(probeIds),
+    ap: Array.from(pickNum("x", "anterior_posterior_ccf_coordinate", "ccf_ap", "ap")),
+    dv: Array.from(pickNum("y", "dorsal_ventral_ccf_coordinate", "ccf_dv", "dv")),
+    lr: Array.from(pickNum("z", "left_right_ccf_coordinate", "ccf_lr", "lr", "ml")),
+    areas: toStrings(pick("location", "structure_acronym", "ecephys_structure_acronym", "brain_area") || new Array(n).fill("")).map((a) => (a === "None" || a === "nan" ? "" : a)),
+    vertical: Array.from(vertical),
+    group_names: groupNames,
   };
 
   // units (metadata only; spike times are downloaded separately)
@@ -187,12 +398,13 @@ function readSession(f) {
     const idx = toF64(column(u, "spike_times_index"));
     out.units = {
       ids: Array.from(toF64(column(u, "id"))),
-      peak_channel_id: Array.from(toF64(column(u, "peak_channel_id") || new Array(idx.length).fill(-1))),
+      peak_channel_id: Array.from(unitChannels(u, out.channels, idx.length)),
       isi_violations: Array.from(toF64(column(u, "isi_violations") || new Array(idx.length).fill(NaN))),
       presence_ratio: Array.from(toF64(column(u, "presence_ratio") || new Array(idx.length).fill(NaN))),
       amplitude_cutoff: Array.from(toF64(column(u, "amplitude_cutoff") || new Array(idx.length).fill(NaN))),
       spike_index: Array.from(idx),
       spike_total: u.get("spike_times").shape[0],
+      good_flag: unitQuality(u, idx.length),
     };
   } else {
     out.units = null;
@@ -210,11 +422,12 @@ function readSession(f) {
       run = { t: seriesTimes(g, v.length), v };
     }
   }
+  if (!run) run = wheelSpeed(f);
   out.running = run;
 
   // pupil
   let pupil = null;
-  const eye = get(f, "acquisition/EyeTracking/pupil_tracking") || findSeries(get(f, "acquisition/EyeTracking"), 0, (g) => /pupil/i.test(g.name || ""));
+  const eye = get(f, "acquisition/EyeTracking/pupil_tracking") || findSeries(get(f, "acquisition/EyeTracking"), 0, (g) => /pupil/i.test(nameOf(g)));
   if (isGroup(eye)) {
     const k = eye.keys();
     const t = k.includes("timestamps") ? toF64(values(eye.get("timestamps"))) : null;
@@ -234,6 +447,7 @@ function readSession(f) {
     }
     if (t && d) pupil = { t, d };
   }
+  if (!pupil) pupil = pupilByName(f);
   out.pupil = pupil;
 
   // task events
@@ -241,6 +455,15 @@ function readSession(f) {
   out.licks = isGroup(lickG) && lickG.keys().includes("timestamps") ? toF64(values(lickG.get("timestamps"))) : null;
   const rewG = get(f, "processing/rewards/autorewarded") || get(f, "processing/rewards/volume");
   out.rewards = isGroup(rewG) && rewG.keys().includes("timestamps") ? toF64(values(rewG.get("timestamps"))) : null;
+  if (!out.licks) {
+    const lk = findSeries(get(f, "processing"), 0, (g) => /lick/i.test(nameOf(g)) && g.keys().includes("timestamps"));
+    if (lk) out.licks = toF64(values(lk.get("timestamps")));
+  }
+  const trials = get(f, "intervals/trials");
+  if (!out.rewards && isGroup(trials) && trials.keys().includes("feedback_time")) {
+    const ft = toF64(column(trials, "feedback_time")), fy = toF64(column(trials, "feedback_type") || new Array(ft.length).fill(1));
+    out.rewards = ft.filter((x, i) => Number.isFinite(x) && fy[i] > 0);
+  }
 
   // stimulus presentations from every interval table
   const iv = get(f, "intervals");
@@ -259,6 +482,9 @@ function readSession(f) {
       pres.push({ table: label, starts, stops, names, change, omitted });
     }
   }
+  // task trials with left/right contrast (Steinmetz / IBL style) and their passive replay
+  for (const t of taskStimuli(f)) pres.push(t);
+  out.lfp_series = lfpSeriesInFile(f, out.channels);
   out.stimulus = pres.map((p) => ({
     table: p.table,
     starts: p.starts, stops: p.stops, names: p.names,
@@ -360,10 +586,12 @@ function readTemplates(f, maxW = 240) {
 // ------------------------------------------------------------------ LFP file
 const lfpCache = new Map(); // key -> {data, ts, ids, n, nch, conv, rateGuess}
 
+const lfpPaths = new Map(); // key -> path of the LFP series inside the file (session files)
+
 function lfpInfo(key) {
   if (lfpCache.has(key)) return lfpCache.get(key);
   const f = files.get(key);
-  const g = findSeries(get(f, "acquisition"), 0, (s) => {
+  const g = lfpPaths.has(key) ? get(f, lfpPaths.get(key)) : findSeries(get(f, "acquisition"), 0, (s) => {
     const d = s.get("data");
     return d && d.shape && d.shape.length === 2;
   });
@@ -425,14 +653,18 @@ function readLfp(key, t0, t1) {
 
 // ------------------------------------------------------------------ ops
 const ops = {
-  async open({ key, url }) { await openFile(key, url); return { ok: true }; },
+  async open({ key, url, series = null }) {
+    await openFile(key, url);
+    if (series) { lfpPaths.set(key, series); lfpCache.delete(key); }
+    return { ok: true };
+  },
   close({ key }) { const f = files.get(key); if (f) { try { f.close(); } catch { /* ignore */ } files.delete(key); names.delete(key); lfpCache.delete(key); } return true; },
   session({ key }) { return readSession(files.get(key)); },
   stimulus({ key }) {
     const f = files.get(key);
     let templates = {};
     try { templates = readTemplates(f); } catch { /* none */ }
-    return { tables: readStimulusDetails(f), templates };
+    return { tables: [...readStimulusDetails(f), ...taskDetails(f)], templates };
   },
   lfpInfo({ key }) { const L = lfpInfo(key); return { n: L.n, nch: L.nch, ids: Array.from(L.ids), fs: L.rateGuess }; },
   lfp({ key, t0, t1 }) { const r = readLfp(key, t0, t1); trimCache(key); return r; },

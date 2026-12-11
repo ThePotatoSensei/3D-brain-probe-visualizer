@@ -29,7 +29,31 @@ const DATASETS = [
     description: "Allen Brain Observatory Visual Coding – Neuropixels (DANDI 000021): passive viewing of visual stimuli." },
   { key: "visual_behavior", label: "Visual Behavior", dandiset: "000713",
     description: "Allen Visual Behavior – Neuropixels (DANDI 000713): mice doing an image change detection task." },
+  { key: "functional_connectivity", label: "Functional Connectivity", dandiset: "000022",
+    description: "Allen Visual Coding – Neuropixels, functional connectivity stimulus set (DANDI 000022): fewer kinds of stimuli, many more repeats." },
+  { key: "steinmetz", label: "Steinmetz 2019", dandiset: "000017", minSize: 1e6,
+    description: "Steinmetz et al., Nature 2019 (DANDI 000017): ~30,000 neurons in 42 brain regions while mice report which side has the higher contrast by turning a wheel. No LFP in these files." },
+  { key: "openscope", label: "OpenScope", dandisets: [
+      { id: "001637", name: "Predictive Processing" },
+      { id: "001568", name: "Cross-Species V2" },
+      { id: "001417", name: "Psycode" },
+    ],
+    description: "Allen Institute OpenScope projects recorded with Neuropixels (DANDI 001637 Predictive Processing, 001568 Cross-Species V2, 001417 Psycode): experiments designed by other labs, run on the Allen pipeline." },
 ];
+
+// every DANDI dataset behind one entry: [{id, name}]
+const dandisetsOf = (cfg) => cfg.dandisets || (cfg.dandiset ? [{ id: cfg.dandiset, name: "" }] : []);
+
+// sessions of a dataset, from one or several DANDI datasets
+async function datasetSessions(cfg) {
+  const out = [];
+  for (const d of dandisetsOf(cfg)) {
+    let assets;
+    try { assets = await listAssets(d.id); } catch (e) { if (dandisetsOf(cfg).length === 1) throw e; continue; }
+    for (const s of sessionsFromAssets(assets, cfg.minSize)) out.push({ ...s, project: d.name, dandiset: d.id });
+  }
+  return out;
+}
 
 const base = new URL("../../", import.meta.url); // the site's web root
 const workerUrl = (name) => new URL(`./${name}`, import.meta.url);
@@ -108,7 +132,7 @@ async function listAssets(dandiset) {
 
 const isProbeFile = (path) => /_probe-\d+/.test(path) || /lfp/i.test(path.split("/").pop());
 
-function sessionsFromAssets(assets) {
+function sessionsFromAssets(assets, minSize = 150e6) {
   const folders = new Map();
   for (const [id, path, size] of assets) {
     if (!path.endsWith(".nwb")) continue;
@@ -119,7 +143,7 @@ function sessionsFromAssets(assets) {
   const sessions = [];
   for (const [folder, files] of folders) {
     const probes = files.filter((f) => isProbeFile(f.path));
-    const main = files.filter((f) => !isProbeFile(f.path) && !/_image\.nwb$/.test(f.path) && f.size > 150e6);
+    const main = files.filter((f) => !isProbeFile(f.path) && !/_image\.nwb$/.test(f.path) && !/ophys/i.test(f.path) && f.size > minSize);
     for (const f of main) {
       sessions.push({
         id: f.id, folder, path: f.path, size: f.size,
@@ -254,7 +278,7 @@ async function doOpen(ds, sid) {
     if (!w) {
       w = new WorkerRPC(workerUrl("nwb-worker.js"));
       lfpWorkers.set(Number(pid), w);
-      w.ready = w.call("open", { key: "lfp", url: probeOf(pid).url });
+      w.ready = w.call("open", { key: "lfp", url: probeOf(pid).url, series: probeOf(pid).series || null });
     }
     return w;
   };
@@ -326,7 +350,7 @@ async function downloadDemo(sid, progress) {
 // ------------------------------------------------------------------ DANDI session download
 async function downloadDandi(ds, sid, progress) {
   const cfg = DATASETS.find((d) => d.key === ds);
-  const sessions = sessionsFromAssets(await listAssets(cfg.dandiset));
+  const sessions = await datasetSessions(cfg);
   const s = sessions.find((x) => x.id === sid);
   if (!s) throw new Error("Session not found on DANDI");
   progress({ step: "finding the file" });
@@ -345,13 +369,19 @@ async function downloadDandi(ds, sid, progress) {
     }
     progress({ step: "finding the LFP files" });
     for (const p of probes) p.url = await s3Url(p.assetId);
+    if (!probes.length) {
+      // newer files keep the LFP inside the session file
+      for (const series of info.lfp_series || []) {
+        for (const pid of series.probes) if (!probes.some((q) => q.id === Number(pid))) probes.push({ id: Number(pid), url, series: series.path, size: 0, inSession: true });
+      }
+    }
     const names = new Map();
     info.channels.probe_ids.forEach((pid, i) => { if (info.channels.group_names[i]) names.set(Number(pid), info.channels.group_names[i]); });
     for (const p of probes) p.name = names.get(p.id) || `probe ${p.id}`;
     const sub = s.folder.replace(/^sub-/, "");
     const record = {
       dataset: ds, id: sid,
-      label: `Mouse ${sub} · ${info.description || s.path.split("/").pop()}`.slice(0, 120),
+      label: `${s.project ? `${s.project} · ` : ""}Mouse ${sub} · ${info.description || s.path.split("/").pop()}`.slice(0, 120),
       info, probes, sessionUrl: url, path: s.path, size: s.size,
     };
     // typed arrays -> plain arrays for JSON
@@ -454,18 +484,18 @@ export const browserApi = {
     }
     const cfg = DATASETS.find((d) => d.key === ds);
     if (!cfg) throw new ApiError(404, `Unknown dataset ${ds}`);
-    const list = sessionsFromAssets(await listAssets(cfg.dandiset));
+    const list = await datasetSessions(cfg);
     return {
       sessions: list.map((s) => {
         const known = reg[`${ds}/${s.id}`];
         const sub = s.folder.replace(/^sub-/, "");
         return {
           id: s.id,
-          label: known?.label || `Mouse ${sub}${s.nSessionsInFolder > 1 ? ` · ${s.path.split("/").pop().replace(/^sub-\d+_/, "").replace(/\.nwb$/, "")}` : ""}`,
+          label: known?.label || `${s.project ? `${s.project} · ` : ""}Mouse ${sub}${s.nSessionsInFolder > 1 ? ` · ${s.path.split("/").pop().replace(/^sub-[^_]+_/, "").replace(/\.nwb$/, "")}` : ""}`,
           session_type: "",
           genotype: sizeText(s, known),
           areas: known?.areas || [],
-          n_probes: known?.n_probes ?? Math.round(s.probeFiles.length / s.nSessionsInFolder),
+          n_probes: known?.n_probes ?? (s.probeFiles.length ? Math.round(s.probeFiles.length / s.nSessionsInFolder) : "?"),
           n_units: known?.n_units ?? "?",
           cached: stored.has(`${ds}/${s.id}`),
         };
@@ -598,7 +628,7 @@ export const browserApi = {
     if (!probe) throw new ApiError(404, "No LFP file for that probe");
     const w = new WorkerRPC(workerUrl("nwb-worker.js"));
     try {
-      await w.call("open", { key: "m", url: probe.url });
+      await w.call("open", { key: "m", url: probe.url, series: probe.series || null });
       const info = await w.call("lfpInfo", { key: "m" });
       const dur = info.n / (info.fs || 1250);
       const t0 = Math.random() * Math.max(1, dur - 40);
@@ -627,7 +657,11 @@ export const browserApi = {
         const readers = new Map();
         const reader = async (pid, t0, t1) => {
           let w = readers.get(pid);
-          if (!w) { w = new WorkerRPC(workerUrl("nwb-worker.js")); readers.set(pid, w); w.ready = w.call("open", { key: "lfp", url: cur.record.probes.find((p) => Number(p.id) === pid).url }); }
+          if (!w) {
+            const pr = cur.record.probes.find((p) => Number(p.id) === pid);
+            w = new WorkerRPC(workerUrl("nwb-worker.js")); readers.set(pid, w);
+            w.ready = w.call("open", { key: "lfp", url: pr.url, series: pr.series || null });
+          }
           await w.ready;
           return w.call("lfp", { key: "lfp", t0, t1 });
         };
@@ -669,7 +703,7 @@ export const browserApi = {
     const cur = await openSession(ds, sid);
     if (cur.stimulus) return cur.stimulus;
     const dir = dirOf(ds, sid);
-    let text = await store.call("getText", { dir, name: "stimulus-v3.json" }).catch(() => null);
+    let text = await store.call("getText", { dir, name: "stimulus-v4.json" }).catch(() => null);
     if (!text) {
       let res;
       if (cur.record.sessionUrl) {
@@ -677,7 +711,7 @@ export const browserApi = {
         try { await w.call("open", { key: "s", url: cur.record.sessionUrl }); res = await w.call("stimulus", { key: "s" }); } finally { w.terminate(); }
       } else res = demoStimulus(cur.record.info.stimulus || []);
       text = JSON.stringify(res);
-      await store.call("putText", { dir, name: "stimulus-v3.json", text }).catch(() => null);
+      await store.call("putText", { dir, name: "stimulus-v4.json", text }).catch(() => null);
     }
     cur.stimulus = JSON.parse(text);
     return cur.stimulus;

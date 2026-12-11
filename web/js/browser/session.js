@@ -59,7 +59,8 @@ export class BrowserSession {
     this.unitCh = u.peak_channel_id.map((c) => this.chIndex.get(Number(c)) ?? -1);
     this.unitProbe = this.unitCh.map((i) => (i >= 0 ? this.ch.probe_ids[i] : -1));
     this.unitArea = this.unitCh.map((i) => (i >= 0 ? this.ch.areas[i] : ""));
-    this.good = u.ids.map((_, k) => goodUnit(u.isi_violations[k], u.presence_ratio[k], u.amplitude_cutoff[k]));
+    // the lab's own good/not-good label when there is one, otherwise Allen's quality metrics
+    this.good = u.ids.map((_, k) => (u.good_flag ? !!u.good_flag[k] : goodUnit(u.isi_violations[k], u.presence_ratio[k], u.amplitude_cutoff[k])));
 
     // ---------------------------------------------------------- behaviour
     this.running = info.running ? { t: Float64Array.from(info.running.t), v: Float64Array.from(info.running.v) } : { t: new Float64Array(0), v: new Float64Array(0) };

@@ -68,7 +68,17 @@ export class StimulusView {
     const kind = `${tb.table} ${c.stimulus_name?.[i] ?? ""}`.toLowerCase();
     const since = t - tb.starts[i];
     const key = `${tb.table}:${i}`;
-    if (/spontaneous/.test(kind)) {
+    if (c.contrast_left || c.contrast_right) {
+      // left/right contrast task (e.g. Steinmetz 2019): one patch on each side
+      const cl = val(c, "contrast_left", i, 0), cr = val(c, "contrast_right", i, 0);
+      if (this.last !== key) {
+        this._drawTwoSided(cl, cr);
+        const ch = val(c, "choice", i, NaN), fb = val(c, "feedback", i, NaN);
+        const choice = !Number.isFinite(ch) ? "" : ch > 0 ? " · turned: left" : ch < 0 ? " · turned: right" : " · no turn";
+        const outcome = !Number.isFinite(fb) ? "" : fb > 0 ? " · rewarded" : " · error (noise)";
+        this.caption.textContent = `${pretty(tb.table)} · left ${Math.round(cl * 100)}% · right ${Math.round(cr * 100)}%${choice}${outcome}`;
+      }
+    } else if (/spontaneous/.test(kind)) {
       if (this.last !== key) { this._drawGrey(0.5); this.caption.textContent = "spontaneous · grey screen"; }
     } else if (/flash/.test(kind)) {
       if (this.last !== key) {
@@ -134,6 +144,28 @@ export class StimulusView {
       }
     }
     this.ctx.putImageData(this.img, 0, 0);
+  }
+
+  // the task's three screens squeezed into one: a Gabor patch on the left and right
+  _drawTwoSided(cl, cr) {
+    const d = this.img.data, sigma = 9, sf = 0.1;
+    for (let py = 0; py < H; py++) {
+      const yd = (H / 2 - py) / PX_PER_DEG;
+      for (let px = 0; px < W; px++) {
+        const xd = (px - W / 2) / PX_PER_DEG;
+        let v = 0.5;
+        for (const [cx, c] of [[-35, cl], [35, cr]]) {
+          if (!c) continue;
+          const dx = xd - cx, g = Math.exp(-(dx * dx + yd * yd) / (2 * sigma * sigma));
+          v += 0.5 * c * g * Math.sin(2 * Math.PI * sf * dx);
+        }
+        const o = (py * W + px) * 4, gv = Math.round(Math.min(1, Math.max(0, v)) * 255);
+        d[o] = d[o + 1] = d[o + 2] = gv; d[o + 3] = 255;
+      }
+    }
+    this.ctx.putImageData(this.img, 0, 0);
+    this.ctx.fillStyle = "#00000055";
+    this.ctx.fillRect(W / 2 - 0.5, 0, 1, H); // between the screens
   }
 
   _drawImage(im) {

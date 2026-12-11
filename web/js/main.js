@@ -275,7 +275,9 @@ function traceChannels() {
     const step = ids.length / max;
     ids = Array.from({ length: max }, (_, k) => ids[Math.floor(k * step + step / 2)]);
   }
-  return ids.map((id) => ({ id, lfpId: nearestWithLfp(id) }));
+  // probes without any LFP (e.g. Steinmetz 2019): spikes only
+  const hasLfp = new Map(meta.probes.map((p) => [p.id, !!p.lfp]));
+  return ids.map((id) => ({ id, lfpId: hasLfp.get(meta.channels.probe_ids[index.get(id)]) ? nearestWithLfp(id) : null }));
 }
 
 function popAreasForTraces() {
@@ -313,7 +315,7 @@ function updateTraceRows() {
     const nU = sp ? sp.unitIds.length : null;
     const span = loader.traces ? loader.traces.t1 - loader.traces.t0 : 0;
     const rate = sp && nU && span > 0 && !sp.loading ? ` (${fmtNum(sp.times.length / span / nU)} spikes/s each)` : "";
-    const what = [st.rows.lfp ? "LFP" : null, nU != null ? (nU ? `${nU} neuron${nU === 1 ? "" : "s"}${rate}` : "no neurons here") : null].filter(Boolean).join(" + ");
+    const what = [st.rows.lfp && lfpId != null ? "LFP" : null, nU != null ? (nU ? `${nU} neuron${nU === 1 ? "" : "s"}${rate}` : "no neurons here") : null].filter(Boolean).join(" + ");
     const sg = lfpId != null ? loader.traces?.spectro?.get(lfpId) : null;
     const [rw0, rw1] = traceWindow();
     const nRip = st.rows.ripples && sg ? sg.ripples.filter((r) => r.peak >= rw0 && r.peak <= rw1).length : 0;
@@ -321,9 +323,9 @@ function updateTraceRows() {
     const lb = loader.lfpBuf, [vw0, vw1] = traceWindow();
     if (!note && st.rows.lfp && lfpId != null && loader.traces?.lfpLoading && !(lb && lb.t0 <= vw0 + 1e-6 && lb.t1 >= vw1 - 1e-6)) note = "Loading LFP…";
     if (!note && sp?.loading) note = `Spike times still downloading (${Math.round((loader.traces?.spikes?.fraction || 0) * 100)}%)`;
-    if (!note && st.rows.lfp && lfpId == null) note = "No LFP recorded on this probe";
+    if (!note && st.rows.lfp && lfpId == null && !st.rows.channelSpikes) note = "No LFP recorded on this probe";
     specs.push({
-      key: `ch-${id}`, kind: "lfp", channelId: id, lfpId: st.rows.lfp ? lfpId : null, unit: st.rows.lfp ? "mV" : undefined,
+      key: `ch-${id}`, kind: "lfp", channelId: id, lfpId: st.rows.lfp ? lfpId : null, unit: st.rows.lfp && lfpId != null ? "mV" : undefined,
       color: PALETTE[color++ % 2], spikes: !!st.rows.channelSpikes, nUnits: nU || 0,
       label: `${ch.areas[i] || "–"} · ${probe?.name} #${ch.depth_index[i]}${brain.isOutside(i) ? " (above the brain)" : ""} · ${what || "–"}${via}${nRip ? ` · ${nRip} ripple${nRip === 1 ? "" : "s"}` : ""}`,
       note, ripples: st.rows.ripples,
@@ -773,14 +775,26 @@ store.on(["speed"], () => { $("#speed").value = String(store.get("speed")); });
 
 store.on(["datasets", "dataset"], () => {
   const el = $("#dataset-toggle");
-  el.replaceChildren(...store.get("datasets").map((d) => {
+  const all = store.get("datasets"), cur = store.get("dataset");
+  const pickDs = (key) => { store.set({ dataset: key }); sidebar.showTab("sessions"); setSidebar(true); };
+  // the first three as buttons, the rest in a menu
+  const main = all.slice(0, 3), more = all.slice(3);
+  const parts = main.map((d) => {
     const b = h("button", {
-      class: `${d.key === store.get("dataset") ? "active" : ""} ${d.available ? "" : "unavailable"}`,
+      class: `${d.key === cur ? "active" : ""} ${d.available ? "" : "unavailable"}`,
       role: "tab", title: d.available ? d.description : d.reason,
     }, d.label);
-    b.addEventListener("click", () => { store.set({ dataset: d.key }); sidebar.showTab("sessions"); setSidebar(true); });
+    b.addEventListener("click", () => pickDs(d.key));
     return b;
-  }));
+  });
+  if (more.length) {
+    const sel = h("select", { class: `more-ds${more.some((d) => d.key === cur) ? " active" : ""}`, title: "More datasets" },
+      h("option", { value: "" }, "More datasets…"),
+      ...more.map((d) => h("option", { value: d.key, selected: d.key === cur, title: d.available ? d.description : d.reason }, d.label)));
+    sel.addEventListener("change", () => { if (sel.value) pickDs(sel.value); });
+    parts.push(sel);
+  }
+  el.replaceChildren(...parts);
   storage.set("dataset", store.get("dataset"));
 });
 

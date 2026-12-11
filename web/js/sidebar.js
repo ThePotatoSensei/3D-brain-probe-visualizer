@@ -152,6 +152,7 @@ export class Sidebar {
     const open = store.get("session");
     const key = `${dsKey}/${sid}`;
     if (dsKey === "demo" || !(await supports("downloadLfp")) || !el.isConnected) return;
+    if (open && `${open.dataset}/${open.id}` === key && !open.meta.probes.some((p) => p.lfp)) return; // nothing to keep: no LFP in this recording
     if (!open || `${open.dataset}/${open.id}` !== key) {
       if (!el.querySelector(".lfp-note")) el.append(h("p", { class: "muted small lfp-note" }, "Open this session to choose which LFP to keep on this device."));
       return;
