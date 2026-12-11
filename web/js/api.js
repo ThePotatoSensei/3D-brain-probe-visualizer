@@ -51,6 +51,7 @@ const serverApi = {
   meta: (d, s) => request(`${ds(d, s)}/meta`),
   overview: (d, s) => request(`${ds(d, s)}/overview`),
   traces: (d, s, params, signal) => request(`${ds(d, s)}/traces?${qs(params)}`, { signal }),
+  stimulus: (d, s) => request(`${ds(d, s)}/stimulus`),
   activity: (d, s, params, signal) => request(`${ds(d, s)}/activity?${qs(params)}`, { signal }),
   meshes: (d, areas) => request(`/api/datasets/${encodeURIComponent(d)}/meshes?${qs({ areas })}`),
 };

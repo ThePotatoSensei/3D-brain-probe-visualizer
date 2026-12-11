@@ -362,6 +362,32 @@ async function downloadDandi(ds, sid, progress) {
   }
 }
 
+// Demo sessions have no stimulus file: give their tables plausible parameters
+function demoStimulus(tables) {
+  return {
+    templates: {},
+    tables: tables.map((tb) => {
+      const n = tb.starts.length, name = tb.table.toLowerCase();
+      const cols = { stimulus_name: tb.names || new Array(n).fill(tb.table) };
+      if (/grating/.test(name)) {
+        cols.orientation = Array.from({ length: n }, (_, i) => (i * 45) % 180 + (name.includes("drift") ? (i % 8 >= 4 ? 180 : 0) : 0));
+        cols.spatial_frequency = Array.from({ length: n }, (_, i) => [0.02, 0.04, 0.08, 0.16][i % 4]);
+        cols.temporal_frequency = new Array(n).fill(name.includes("drift") ? 2 : 0);
+        cols.phase = Array.from({ length: n }, (_, i) => (i % 4) / 4);
+        cols.contrast = new Array(n).fill(0.8);
+      } else if (/gabor/.test(name)) {
+        cols.orientation = Array.from({ length: n }, (_, i) => (i * 45) % 180);
+        cols.x_position = Array.from({ length: n }, (_, i) => -30 + (i % 9) * 7.5);
+        cols.y_position = Array.from({ length: n }, (_, i) => -30 + ((i / 9) | 0) % 9 * 7.5);
+        cols.spatial_frequency = new Array(n).fill(0.08); cols.temporal_frequency = new Array(n).fill(4); cols.size = new Array(n).fill(20);
+      } else if (/flash/.test(name)) {
+        cols.color = Array.from({ length: n }, (_, i) => (i % 2 ? 1 : -1));
+      }
+      return { table: tb.table, starts: tb.starts, stops: tb.stops, cols };
+    }),
+  };
+}
+
 // ------------------------------------------------------------------ meshes
 const meshCache = new Map();
 async function loadMesh(folder, entry) {
@@ -387,6 +413,8 @@ export async function debugState() {
     key: current?.key, hasDownloader: !!current?.downloader, stopped: current?.downloader?.stopped,
     workers: current?.downloader?.workers.length, error: current?.downloader?.error,
     status: await store.call("status").catch((e) => e.message),
+    lfpMemoryMB: current?.blocks ? Math.round(current.blocks.memBytes / 1e6) : null,
+    lfpStored: current?.blocks ? Object.fromEntries([...current.blocks.stored.keys()].map((pid) => [pid, current.blocks.storedFor(pid)])) : null,
   };
 }
 
@@ -605,6 +633,25 @@ export const browserApi = {
   },
 
   async cancelJob(id) { jobs.get(id)?.stop?.(); return { ok: true }; },
+
+  // what each stimulus presentation looked like (read once from the session file, then kept)
+  async stimulus(ds, sid) {
+    const cur = await openSession(ds, sid);
+    if (cur.stimulus) return cur.stimulus;
+    const dir = dirOf(ds, sid);
+    let text = await store.call("getText", { dir, name: "stimulus.json" }).catch(() => null);
+    if (!text) {
+      let res;
+      if (cur.record.sessionUrl) {
+        const w = new WorkerRPC(workerUrl("nwb-worker.js"));
+        try { await w.call("open", { key: "s", url: cur.record.sessionUrl }); res = await w.call("stimulus", { key: "s" }); } finally { w.terminate(); }
+      } else res = demoStimulus(cur.record.info.stimulus || []);
+      text = JSON.stringify(res);
+      await store.call("putText", { dir, name: "stimulus.json", text }).catch(() => null);
+    }
+    cur.stimulus = JSON.parse(text);
+    return cur.stimulus;
+  },
 
   async meta(ds, sid) { return (await openSession(ds, sid)).session.meta(); },
   async overview(ds, sid) { return (await openSession(ds, sid)).session.overview(); },

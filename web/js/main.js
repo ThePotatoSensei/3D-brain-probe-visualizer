@@ -1,10 +1,11 @@
-import { api, ApiError, dec } from "./api.js";
-import { Brain3D } from "./brain3d.js";
+import { api, ApiError, backendKind, dec } from "./api.js";
+import { Brain3D, fromScene } from "./brain3d.js";
 import { cssGradient, PROBE_COLORS } from "./colormaps.js";
 import { DataLoader } from "./data.js";
 import { downloadState, fetchPiece } from "./downloads.js";
 import { SettingsPanel } from "./settings.js";
 import { Sidebar } from "./sidebar.js";
+import { StimulusView } from "./stimulus.js";
 import { DEFAULT_SELECTION, DEFAULT_SETTINGS, selectedChannels, storage, store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { PALETTE, TracePanel } from "./traces.js";
@@ -28,7 +29,7 @@ const timeline = new Timeline($("#timeline"), {
 const loader = new DataLoader({
   onTraces: (buf) => { traces.setBuffer(buf); updateTraceRows(); autoFetchLfp(buf.missing); },
   onActivity: (act) => { brain.setActivity(act); renderLegend(); autoFetchLfp(act.missing); maybeRefreshOverview(act.spikes); },
-  onError: (e) => toast(`Loading data failed: ${e.message}`, "error"),
+  onError: (e) => { noteError(`data: ${e.message}`); toast(`Loading data failed: ${e.message}`, "error"); },
 });
 const sidebar = new Sidebar({
   openSession: (ds, id, opts) => openSession(ds, id, opts),
@@ -42,7 +43,57 @@ const settingsPanel = new SettingsPanel({
   getAreas: () => brain.areaMeshes(),
   onPresetSave: () => savePreset(),
   onPresetLoad: () => $("#preset-file").click(),
+  onDiagnostics: () => copyDiagnostics(),
 });
+
+// ------------------------------------------------------------------ diagnostics
+const recentErrors = [];
+const noteError = (m) => { recentErrors.push(`${new Date().toISOString().slice(11, 19)} ${m}`); if (recentErrors.length > 20) recentErrors.shift(); };
+window.addEventListener("error", (e) => noteError(e.message));
+window.addEventListener("unhandledrejection", (e) => noteError(String(e.reason?.message || e.reason)));
+
+async function copyDiagnostics() {
+  const s = store.get("session");
+  const out = { page: location.href.split("?")[0], when: new Date().toISOString(), browser: navigator.userAgent, backend: await backendKind().catch(() => "?") };
+  if (s) {
+    const m = s.meta, ch = m.channels;
+    out.session = { dataset: s.dataset, id: s.id, label: m.label, duration: m.duration, time: store.get("time"), spikes: loader.activity?.spikes || null };
+    out.probes = m.probes.map((p) => {
+      const idx = ch.ids.map((_, i) => i).filter((i) => ch.probe_ids[i] === p.id);
+      const range = (a) => { const v = idx.map((i) => a?.[i]).filter((x) => Number.isFinite(x)); return v.length ? [Math.round(Math.min(...v)), Math.round(Math.max(...v)), v.length] : null; };
+      const ax = brain.probeAxes?.get(p.id);
+      const areas = {};
+      for (const i of idx) { const a = ch.areas[i] || "(none)"; areas[a] = (areas[a] || 0) + 1; }
+      return {
+        name: p.name, id: p.id, channels: idx.length, lfp: p.lfp, lfp_channels: p.lfp_channels?.length ?? null,
+        ap: range(ch.ap), dv: range(ch.dv), lr: range(ch.lr), vertical: range(ch.vertical),
+        fit: brain.probeFit?.get(p.id) || null, outside: idx.filter((i) => brain.isOutside(i)).length,
+        tip: ax && fromScene(ax.tip), entry: ax && fromScene(ax.entry), top: ax && fromScene(ax.top), areas,
+      };
+    });
+    out.closeProbes = brain.probeClashes().map((c) => ({ a: c.a, b: c.b, um: Math.round(c.dist * 1000) }));
+    const f = loader.fast, lb = loader.lfpBuf;
+    out.traces = {
+      window: traceWindow(), rows: traceChannels(),
+      spikes: f ? { t0: f.t0, t1: f.t1, channels: [...f.chSpikes].map(([c, v]) => ({ c, units: v.unitIds.length, spikes: v.times.length, first: v.times[0] ?? null, last: v.times[v.times.length - 1] ?? null, loading: v.loading })) } : null,
+      lfp: lb ? { t0: lb.t0, t1: lb.t1, channels: [...lb.lfp].map(([c, v]) => ({ c, from: v.source, samples: v.t.length })), missing: lb.missing } : null,
+      lfpPending: !!loader._lPending,
+    };
+    try { out.storage = await (await import("./browser/backend.js")).debugState(); } catch { /* server backend */ }
+  }
+  out.errors = recentErrors;
+  const text = JSON.stringify(out, null, 1);
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch { /* not allowed */ }
+  // also show it, in case copying is blocked
+  const box = h("textarea", { readonly: true, style: { width: "100%", height: "260px", fontFamily: "var(--mono)", fontSize: "11px" } });
+  box.value = text;
+  const dlg = h("div", { class: "card diag" },
+    h("div", { class: "row between" }, h("b", {}, copied ? "Diagnostics copied: paste them in the chat" : "Diagnostics: select all and copy"),
+      h("button", { class: "btn small ghost", onclick: () => dlg.remove() }, "Close")), box);
+  document.body.append(dlg);
+  box.select();
+}
 
 // ------------------------------------------------------------------ helpers
 function duration() { return store.get("session")?.meta.duration || 0; }
@@ -245,7 +296,12 @@ function updateTraceRows() {
     const via = st.rows.lfp && src != null && src !== id && index.has(src) ? ` (LFP from #${ch.depth_index[index.get(src)]})` : "";
     const sp = st.rows.channelSpikes ? loader.traces?.chSpikes?.get(id) : null;
     const nU = sp ? sp.unitIds.length : null;
-    const what = [st.rows.lfp ? "LFP" : null, nU != null ? (nU ? `${nU} neuron${nU === 1 ? "" : "s"}` : "no neurons here") : null].filter(Boolean).join(" + ");
+    const span = loader.traces ? loader.traces.t1 - loader.traces.t0 : 0;
+    const rate = sp && nU && span > 0 && !sp.loading ? ` (${fmtNum(sp.times.length / span / nU)} spikes/s each)` : "";
+    const what = [st.rows.lfp ? "LFP" : null, nU != null ? (nU ? `${nU} neuron${nU === 1 ? "" : "s"}${rate}` : "no neurons here") : null].filter(Boolean).join(" + ");
+    const sg = lfpId != null ? loader.traces?.spectro?.get(lfpId) : null;
+    const [rw0, rw1] = traceWindow();
+    const nRip = st.rows.ripples && sg ? sg.ripples.filter((r) => r.peak >= rw0 && r.peak <= rw1).length : 0;
     let note = st.rows.lfp && lfpId != null && missing.has(lfpId) ? lfpNote(missing.get(lfpId), probe?.name) : undefined;
     const lb = loader.lfpBuf, [vw0, vw1] = traceWindow();
     if (!note && st.rows.lfp && lfpId != null && loader.traces?.lfpLoading && !(lb && lb.t0 <= vw0 + 1e-6 && lb.t1 >= vw1 - 1e-6)) note = "Loading LFP…";
@@ -254,9 +310,12 @@ function updateTraceRows() {
     specs.push({
       key: `ch-${id}`, kind: "lfp", channelId: id, lfpId: st.rows.lfp ? lfpId : null, unit: st.rows.lfp ? "mV" : undefined,
       color: PALETTE[color++ % 2], spikes: !!st.rows.channelSpikes, nUnits: nU || 0,
-      label: `${ch.areas[i] || "–"} · ${probe?.name} #${ch.depth_index[i]}${brain.isOutside(i) ? " (above the brain)" : ""} · ${what || "–"}${via}`,
-      note,
+      label: `${ch.areas[i] || "–"} · ${probe?.name} #${ch.depth_index[i]}${brain.isOutside(i) ? " (above the brain)" : ""} · ${what || "–"}${via}${nRip ? ` · ${nRip} ripple${nRip === 1 ? "" : "s"}` : ""}`,
+      note, ripples: st.rows.ripples,
     });
+    if (st.rows.spectro && sg) {
+      specs.push({ key: `sg-${id}`, kind: "spectro", channelId: id, lfpId, color: "#aab4c4", ripples: st.rows.ripples, label: `spectrogram · 2–300 Hz (power × frequency)` });
+    }
   }
   for (const area of popAreasForTraces()) {
     const n = st.goodOnly ? meta.unit_areas[area].good : meta.unit_areas[area].all;
@@ -279,9 +338,12 @@ function updateTraceRows() {
 function traceRequest() {
   const rows = store.get("settings").rows;
   const chans = traceChannels();
+  const lfp = rows.lfp ? [...new Set(chans.map((c) => c.lfpId).filter((x) => x != null))] : [];
   return {
-    lfp: rows.lfp ? [...new Set(chans.map((c) => c.lfpId).filter((x) => x != null))] : [],
+    lfp,
     spikeChannels: rows.channelSpikes ? chans.map((c) => c.id) : [],
+    // spectrogram + ripple detection for the first few channels (it costs a bit)
+    spectro: rows.spectro || rows.ripples ? lfp.slice(0, 6) : [],
   };
 }
 
@@ -623,6 +685,7 @@ async function loadPreset(file) {
 
 // ------------------------------------------------------------------ store wiring
 store.on(["time"], () => {
+  if (loader.traces?.spectro?.size) updateTraceRows();
   const [w0, w1] = traceWindow();
   brain.setTime(store.get("time"));
   traces.setWindow(w0, w1, store.get("time"));
@@ -793,19 +856,72 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "[") jump(-1);
 });
 
-// splitter between 3D view and traces
+// traces to the right of the 3D view or under it; the splitter resizes either way
 {
   const split = $("#splitter"), views = document.querySelector(".views");
+  const btn = $("#btn-traces-pos");
+  const setPos = (pos) => {
+    document.body.classList.toggle("traces-below", pos === "below");
+    document.body.classList.toggle("traces-right", pos === "right");
+    btn.textContent = pos === "below" ? "Move right" : "Move below";
+    storage.set("tracesPos", pos);
+  };
+  setPos(storage.get("tracesPos", window.innerWidth > 1100 ? "right" : "below"));
+  btn.addEventListener("click", () => setPos(document.body.classList.contains("traces-below") ? "right" : "below"));
+  for (const [k, v] of Object.entries(storage.get("tracesSize", {}))) document.documentElement.style.setProperty(k, v);
   let drag = false;
   split.addEventListener("pointerdown", (e) => { drag = true; split.setPointerCapture(e.pointerId); });
-  split.addEventListener("pointerup", () => { drag = false; });
+  split.addEventListener("pointerup", () => {
+    drag = false;
+    const st = document.documentElement.style;
+    storage.set("tracesSize", { "--traces-w": st.getPropertyValue("--traces-w") || "42%", "--traces-h": st.getPropertyValue("--traces-h") || "40%" });
+  });
   split.addEventListener("pointermove", (e) => {
     if (!drag) return;
     const r = views.getBoundingClientRect();
-    const frac = Math.min(0.8, Math.max(0.2, (r.right - e.clientX) / r.width));
-    document.documentElement.style.setProperty("--traces-w", `${(frac * 100).toFixed(1)}%`);
+    if (document.body.classList.contains("traces-below")) {
+      const frac = Math.min(0.85, Math.max(0.15, (r.bottom - e.clientY) / r.height));
+      document.documentElement.style.setProperty("--traces-h", `${(frac * 100).toFixed(1)}%`);
+    } else {
+      const frac = Math.min(0.8, Math.max(0.2, (r.right - e.clientX) / r.width));
+      document.documentElement.style.setProperty("--traces-w", `${(frac * 100).toFixed(1)}%`);
+    }
   });
 }
+
+// quick switch for the spectrogram rows
+{
+  const b = $("#btn-spectro");
+  const sync = () => b.classList.toggle("active", !!store.get("settings").rows.spectro);
+  b.addEventListener("click", () => store.setting("rows", { ...store.get("settings").rows, spectro: !store.get("settings").rows.spectro }));
+  store.on(["settings"], sync); sync();
+}
+
+// ------------------------------------------------------------------ stimulus screen
+const stimView = new StimulusView($("#stim-panel"));
+// a smaller screen when the 3D view is short, so it does not cover the colour scale
+new ResizeObserver(() => $("#stim-panel").classList.toggle("compact", $("#view3d").clientHeight < 420)).observe($("#view3d"));
+let stimFor = null;
+function updateStimulus() {
+  const s = store.get("session"), on = store.get("settings").showStimulus;
+  $("#btn-stim").classList.toggle("active", !!on);
+  $("#stim-panel").hidden = !(on && s);
+  if (!on || !s) return;
+  const key = `${s.dataset}/${s.id}`;
+  if (stimFor !== key) {
+    stimFor = key;
+    stimView.setStatus("Reading the stimulus details…");
+    api.stimulus(s.dataset, s.id).then((d) => {
+      if (stimFor !== key) return;
+      stimView.setData(d);
+      stimView.setTime(store.get("time"));
+    }).catch((e) => { if (stimFor === key) stimView.setStatus(`Stimulus details unavailable (${e.message})`); });
+    return;
+  }
+  stimView.setTime(store.get("time"));
+}
+$("#btn-stim").addEventListener("click", () => store.setting("showStimulus", !store.get("settings").showStimulus));
+store.on(["time", "session", "settings"], updateStimulus);
 
 // ------------------------------------------------------------------ start
 async function start() {

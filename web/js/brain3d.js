@@ -13,6 +13,10 @@ export function toScene(ap, dv, lr, out = new THREE.Vector3()) {
   return out.set((lr - CENTER.lr) / 1000, -(dv - CENTER.dv) / 1000, (ap - CENTER.ap) / 1000);
 }
 
+export function fromScene(v) {
+  return { ap: Math.round(v.z * 1000 + CENTER.ap), dv: Math.round(-v.y * 1000 + CENTER.dv), lr: Math.round(v.x * 1000 + CENTER.lr) };
+}
+
 // ------------------------------------------------------------------ shaders
 const SHELL_VERT = /* glsl */ `
   #include <clipping_planes_pars_vertex>
@@ -329,15 +333,41 @@ export class Brain3D {
     const along = (i) => (Number.isFinite(ch.vertical?.[i]) ? ch.vertical[i] : ch.depth_index[i] * 10);
     const straight = (this.settings?.probeShape || "straight") === "straight";
     this.probeLines = new Map();
+    this.probeFit = new Map();
+    // A position used by channels of several probes is a placeholder, not a real
+    // place (two shanks cannot share a spot): leave those out of the fit.
+    const posKey = (i) => `${Math.round(ch.ap[i])},${Math.round(ch.dv[i])},${Math.round(ch.lr[i])}`;
+    const probesAt = new Map();
+    for (let i = 0; i < n; i++) {
+      if (!(ok(ch.ap[i]) && ok(ch.dv[i]) && ok(ch.lr[i]))) continue;
+      const k = posKey(i);
+      if (!probesAt.has(k)) probesAt.set(k, new Set());
+      probesAt.get(k).add(ch.probe_ids[i]);
+    }
     for (const p of meta.probes) {
       const idx = [];
       for (let i = 0; i < n; i++) if (ch.probe_ids[i] === p.id) idx.push(i);
-      const reg = idx.filter((i) => ok(ch.ap[i]) && ok(ch.dv[i]) && ok(ch.lr[i]));
+      const all = idx.filter((i) => ok(ch.ap[i]) && ok(ch.dv[i]) && ok(ch.lr[i]));
+      const shared = all.filter((i) => probesAt.get(posKey(i)).size > 1);
+      let reg = all.length - shared.length >= 2 ? all.filter((i) => probesAt.get(posKey(i)).size === 1) : all;
       if (!reg.length) continue;
       const scene = (i) => { toScene(ch.ap[i], ch.dv[i], ch.lr[i], v); return [v.x, v.y, v.z]; };
       // real shanks are straight: fit one line through the registered positions
-      // (histology registration is noisy, which made the tracks look bent)
-      const line = reg.length >= 2 ? fitLine(reg.map(along), reg.map(scene)) : null;
+      // (histology registration is noisy, which made the tracks look bent), then
+      // refit without channels far off the line
+      let line = reg.length >= 2 ? fitLine(reg.map(along), reg.map(scene)) : null;
+      let dropped = 0, medRes = 0;
+      for (let pass = 0; pass < 2 && line && reg.length > 8; pass++) {
+        const res = reg.map((i) => { const q = line(along(i)), r = scene(i); return Math.hypot(q[0] - r[0], q[1] - r[1], q[2] - r[2]); });
+        medRes = [...res].sort((a, b) => a - b)[res.length >> 1];
+        const lim = Math.max(0.15, 4 * medRes);
+        const keep = reg.filter((_, j) => res[j] <= lim);
+        if (keep.length === reg.length || keep.length < 2) break;
+        dropped += reg.length - keep.length;
+        reg = keep;
+        line = fitLine(reg.map(along), reg.map(scene));
+      }
+      this.probeFit.set(p.id, { channels: idx.length, registered: all.length, placeholder: shared.length, used: reg.length, dropped, medianOffMm: +medRes.toFixed(3) });
       this.probeLines.set(p.id, { line, vmin: Math.min(...idx.map(along)), vmax: Math.max(...idx.map(along)) });
       for (const i of idx) {
         let q = null;

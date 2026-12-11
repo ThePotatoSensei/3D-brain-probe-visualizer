@@ -26,6 +26,7 @@ XMLHttpRequest.prototype.send = function (...a) {
 
 let FS = null;
 const files = new Map(); // key -> h5wasm.File
+const names = new Map(); // key -> file name under /remote
 let counter = 0;
 
 async function openFile(key, url) {
@@ -39,7 +40,30 @@ async function openFile(key, url) {
   FS.createLazyFile("/remote", name, url, true, false);
   const f = new h5wasm.File(`/remote/${name}`, "r");
   files.set(key, f);
+  names.set(key, name);
   return f;
+}
+
+// The lazy file keeps every 1 MB piece it fetched. Streaming LFP for a long
+// time would fill memory, so keep the most recently used pieces only.
+const MAX_PIECES = 96, KEEP_PIECES = 64;
+function trimCache(key) {
+  const name = names.get(key);
+  if (!name) return;
+  let lazy;
+  try { lazy = FS.lookupPath(`/remote/${name}`).node.contents; } catch { return; }
+  if (!lazy || !lazy.chunks || typeof lazy.getter !== "function") return;
+  if (!lazy._used) {
+    // remember when each piece was last read
+    lazy._used = []; lazy._tick = 0;
+    const g = lazy.getter;
+    lazy.getter = (n) => { lazy._used[n] = ++lazy._tick; return g(n); };
+  }
+  const have = [];
+  lazy.chunks.forEach((c, n) => { if (c !== undefined) have.push(n); });
+  if (have.length <= MAX_PIECES) return;
+  have.sort((a, b) => (lazy._used[a] || 0) - (lazy._used[b] || 0));
+  for (const n of have.slice(0, have.length - KEEP_PIECES)) delete lazy.chunks[n];
 }
 
 // ------------------------------------------------------------------ helpers
@@ -244,6 +268,70 @@ function readSession(f) {
   return out;
 }
 
+// ------------------------------------------------------------------ stimulus details
+// What each presentation looked like: grating angle, spatial/temporal frequency,
+// phase, contrast, position, size, flash colour, image or movie frame.
+const STIM_COLS = ["orientation", "spatial_frequency", "temporal_frequency", "phase", "contrast", "color",
+  "x_position", "y_position", "size", "frame", "image_name", "stimulus_name", "image_index"];
+
+function firstNumber(v) {
+  if (v == null) return NaN;
+  if (typeof v === "number" || typeof v === "bigint") return Number(v);
+  const m = String(v).match(/-?\d+(\.\d+)?(e-?\d+)?/i);
+  return m ? Number(m[0]) : NaN;
+}
+
+function readStimulusDetails(f) {
+  const iv = get(f, "intervals");
+  const out = [];
+  if (!isGroup(iv)) return out;
+  for (const name of iv.keys()) {
+    if (/^(trials|invalid_times|epochs)$/i.test(name)) continue;
+    const tb = get(iv, name);
+    if (!isGroup(tb) || !tb.keys().includes("start_time")) continue;
+    const t = { table: name.replace(/_presentations$/, ""), starts: Array.from(toF64(column(tb, "start_time"))),
+      stops: Array.from(toF64(column(tb, "stop_time") || column(tb, "end_time") || [])), cols: {} };
+    for (const c of STIM_COLS) {
+      const v = column(tb, c);
+      if (!v) continue;
+      t.cols[c] = c === "image_name" || c === "stimulus_name" ? toStrings(v) : Array.from(v, firstNumber);
+    }
+    out.push(t);
+  }
+  return out;
+}
+
+// stimulus images stored in the file (stimulus/templates), as small greyscale pictures
+function readTemplates(f, maxW = 240) {
+  const g = get(f, "stimulus/templates");
+  const out = {};
+  if (!isGroup(g)) return out;
+  for (const name of g.keys()) {
+    const s = get(g, name);
+    const d = isGroup(s) ? (s.keys().includes("data") ? s.get("data") : null) : s;
+    if (!d || !d.shape || d.shape.length < 2 || d.shape.length > 3) continue;
+    const [n, hgt, w] = d.shape.length === 3 ? d.shape : [1, ...d.shape];
+    if (n > 200) continue; // movies: too big to fetch here
+    const step = Math.max(1, Math.ceil(w / maxW));
+    const W = Math.floor(w / step), H = Math.floor(hgt / step);
+    let names = null;
+    try { if (isGroup(s) && s.keys().includes("control_description")) names = toStrings(values(s.get("control_description"))); } catch { /* none */ }
+    if (!names && isGroup(s)) try { const k = s.attrs?.control_description?.value; if (k) names = [].concat(k).map(String); } catch { /* none */ }
+    const images = [];
+    for (let i = 0; i < n; i++) {
+      const raw = d.shape.length === 3 ? d.slice([[i, i + 1], [], []]) : d.value;
+      const px = new Uint8ClampedArray(W * H);
+      let lo = Infinity, hi = -Infinity;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const v = num(raw[(y * step) * w + x * step]); if (v < lo) lo = v; if (v > hi) hi = v; }
+      const sc = hi > lo ? 255 / (hi - lo) : 1;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) px[y * W + x] = (num(raw[(y * step) * w + x * step]) - lo) * sc;
+      images.push({ name: names?.[i] ?? String(i), w: W, h: H, px: Array.from(px) });
+    }
+    out[name] = images;
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ LFP file
 const lfpCache = new Map(); // key -> {data, ts, ids, n, nch, conv, rateGuess}
 
@@ -313,15 +401,22 @@ function readLfp(key, t0, t1) {
 // ------------------------------------------------------------------ ops
 const ops = {
   async open({ key, url }) { await openFile(key, url); return { ok: true }; },
-  close({ key }) { const f = files.get(key); if (f) { try { f.close(); } catch { /* ignore */ } files.delete(key); lfpCache.delete(key); } return true; },
+  close({ key }) { const f = files.get(key); if (f) { try { f.close(); } catch { /* ignore */ } files.delete(key); names.delete(key); lfpCache.delete(key); } return true; },
   session({ key }) { return readSession(files.get(key)); },
+  stimulus({ key }) {
+    const f = files.get(key);
+    let templates = {};
+    try { templates = readTemplates(f); } catch { /* none */ }
+    return { tables: readStimulusDetails(f), templates };
+  },
   lfpInfo({ key }) { const L = lfpInfo(key); return { n: L.n, nch: L.nch, ids: Array.from(L.ids), fs: L.rateGuess }; },
-  lfp({ key, t0, t1 }) { return readLfp(key, t0, t1); },
+  lfp({ key, t0, t1 }) { const r = readLfp(key, t0, t1); trimCache(key); return r; },
   spikes({ key, start, stop }) {
     const st = files.get(key).get("units/spike_times");
     const v = st.slice([[start, stop]]);
     const out = new Float64Array(v.length);
     for (let i = 0; i < v.length; i++) out[i] = num(v[i]);
+    trimCache(key);
     return out;
   },
   bytes() { return bytesRead; },

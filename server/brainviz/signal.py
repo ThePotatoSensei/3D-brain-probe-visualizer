@@ -134,3 +134,51 @@ def gaussian_smooth(x: np.ndarray, sigma_bins: float) -> np.ndarray:
     for i in range(flat.shape[0]):
         out[i] = np.convolve(flat[i], k, mode="same") / norm
     return out.reshape(x.shape).astype(np.float32)
+
+
+def spectrogram(t: np.ndarray, x: np.ndarray, fs: float, t0: float, t1: float, cols: int = 300, fmax: float = 300.0):
+    """Hann-window spectrogram (~0.4 s windows), power x frequency in dB.
+    Returns (centre times, freqs, db[cols, nf]); same as the website's version."""
+    N = 1 << int(np.ceil(np.log2(max(2, round(fs * 0.4)))))
+    half = N // 2
+    nf = min(half, int(fmax * N / fs))
+    a, b = np.searchsorted(t, t0), np.searchsorted(t, t1)
+    n = max(1, min(cols, b - a))
+    centres = a + np.round((np.arange(n) + 0.5) * (b - a) / n).astype(int)
+    win = np.hanning(N)
+    xp = np.pad(np.nan_to_num(np.asarray(x, float)), (half, half))
+    seg = np.stack([xp[c: c + N] for c in centres])
+    seg = (seg - seg.mean(axis=1, keepdims=True)) * win
+    spec = np.abs(np.fft.rfft(seg, axis=1))[:, 1: nf + 1] ** 2
+    f = np.arange(1, nf + 1) * fs / N
+    db = 10 * np.log10(spec * f + 1e-30)
+    return t[np.clip(centres, 0, len(t) - 1)], f, db.astype(np.float32)
+
+
+def detect_ripples(t: np.ndarray, x: np.ndarray, fs: float, lo=150.0, hi=250.0, sd=3.0, min_dur=0.015):
+    """150-250 Hz envelope above mean + 3 SD for >= 15 ms -> [{start, stop, peak, freq}]."""
+    if len(x) < fs * 0.2:
+        return []
+    band = bandpass(np.asarray(x, float)[None, :], fs, lo, hi)[0]
+    env = envelope(band[None, :])[0]
+    m, s = env.mean(), env.std()
+    thr, edge = m + sd * s, m + s
+    out, i = [], 0
+    while i < len(env):
+        if env[i] < thr:
+            i += 1
+            continue
+        a = b = i
+        while a > 0 and env[a - 1] > edge:
+            a -= 1
+        while b < len(env) - 1 and env[b + 1] > edge:
+            b += 1
+        if t[b] - t[a] >= min_dur:
+            pk = a + int(np.argmax(env[a: b + 1]))
+            zc = int(np.sum(np.diff(np.signbit(band[a: b + 1])) != 0))
+            if out and t[a] - out[-1]["stop"] < 0.015:
+                out[-1]["stop"] = float(t[b])
+            else:
+                out.append({"start": float(t[a]), "stop": float(t[b]), "peak": float(t[pk]), "freq": round(zc / 2 / max(1e-6, t[b] - t[a]))})
+        i = b + 1
+    return out

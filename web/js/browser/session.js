@@ -3,7 +3,7 @@
 // probe files. Produces the same shapes as the Python server's API, so the
 // viewer works unchanged with either backend.
 
-import { bandpass, bandRange, gaussianSmooth, lowerBound, meanBins, minmaxDecimate, rng } from "./signal.js";
+import { bandpass, bandRange, detectRipples, gaussianSmooth, lowerBound, meanBins, minmaxDecimate, rng, spectrogram } from "./signal.js";
 
 const goodUnit = (isi, pres, amp) =>
   (Number.isFinite(isi) ? isi < 0.5 : true) && (Number.isFinite(pres) ? pres > 0.9 : true) && (Number.isFinite(amp) ? amp < 0.1 : true);
@@ -161,7 +161,7 @@ export class BrowserSession {
     return out;
   }
 
-  async traces({ t0, t1, lfp = [], areas = [], band = "none", width = 1200, good_only = true, spike_channels = "", spike_radius = 2 }) {
+  async traces({ t0, t1, lfp = [], areas = [], band = "none", width = 1200, good_only = true, spike_channels = "", spike_radius = 2, spectro = "" }) {
     t0 = Math.max(0, +t0); t1 = Math.min(+t1, this.duration);
     const out = { t0, t1, lfp: [], pop: [], missing: [] };
     const br = bandRange(band);
@@ -173,7 +173,9 @@ export class BrowserSession {
       if (!byProbe.has(p)) byProbe.set(p, []);
       byProbe.get(p).push(c);
     }
-    const pad = br ? 0.5 : 0;
+    const spec = new Set(String(spectro || "").split(",").filter(Boolean).map(Number));
+    out.spectro = [];
+    const pad = br || spec.size ? 0.5 : 0;
     // all probes at once: each has its own reader
     const reads = await Promise.all([...byProbe].map(async ([pid, chans]) => {
       const probe = this.probes.find((p) => p.id === pid);
@@ -185,13 +187,26 @@ export class BrowserSession {
     for (const { pid, chans, L, err } of reads) {
       if (err) { out.missing.push({ piece: `lfp_${pid}`, message: err, channels: chans, permanent: true }); continue; }
       const n = L.t.length;
-      if (!n) continue;
+      if (!n || !L.nch) {
+        const probe = this.probes.find((p) => p.id === pid);
+        out.missing.push({ piece: `lfp_${pid}`, message: `The LFP file of ${probe?.name || pid} has no samples here`, channels: chans, permanent: true });
+        continue;
+      }
       const col = new Map(Array.from(L.ids, (id, j) => [Number(id), j]));
       for (const c of chans) {
         const j = col.has(c) ? col.get(c) : this._nearestColumn(c, L.ids);
-        if (j == null) continue;
+        if (j == null) {
+          out.missing.push({ piece: `lfp_${pid}`, message: "No LFP channel on this probe near this one", channels: [c], permanent: true });
+          continue;
+        }
         let y = L.data.subarray(j * n, (j + 1) * n);
         if (br) y = bandpass(y, L.fs, br[0], br[1]);
+        if (spec.has(c)) {
+          // time x frequency picture and ripple events, from the raw (unfiltered) signal
+          const raw = L.data.subarray(j * n, (j + 1) * n);
+          const sg = spectrogram(L.t, raw, L.fs, { t0, t1, cols: Math.min(400, Math.round(width / 3)) });
+          out.spectro.push({ channel_id: c, t: sg.t, f: sg.f, db: sg.db, ripples: detectRipples(L.t, raw, L.fs).filter((r) => r.peak >= t0 && r.peak <= t1) });
+        }
         const a = lowerBound(L.t, t0), b = lowerBound(L.t, t1 + 1e-9);
         const tt = L.t.subarray(a, b);
         const yy = new Float32Array(b - a);

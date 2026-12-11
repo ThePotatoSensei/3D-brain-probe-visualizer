@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   showProbes: true,
   probeShape: "straight", // "straight" | "registered"
   showOutside: false,    // channels above the brain surface
+  showStimulus: true,    // small screen with what the mouse saw
   dimUnselected: true,
   clipAxis: "none",      // "none" | "lr" | "ap" | "dv"
   clipPos: 0.5,
@@ -34,7 +35,7 @@ export const DEFAULT_SETTINGS = {
   traceBand: "none",
   maxLfpRows: 6,
   maxPopRows: 3,
-  rows: { lfp: true, channelSpikes: true, pop: true, running: true, pupil: true, stimulus: true, events: true },
+  rows: { lfp: true, channelSpikes: true, spectro: false, ripples: true, pop: true, running: true, pupil: true, stimulus: true, events: true },
   scaleMode: "auto",     // "auto" (fit visible window) | "locked"
   runThreshold: 5,
   traceHeight: 70,

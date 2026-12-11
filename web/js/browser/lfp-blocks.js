@@ -84,6 +84,7 @@ export class LfpBlocks {
     this.inflight = new Map(); // "pid:k" -> Promise
     this.stored = new Map();   // pid -> Map(k -> bytes)
     this.busy = new Map();     // pid -> number of reads waiting (prefetch waits for 0)
+    this.lastRead = new Map(); // pid -> [k0, k1] of the last read
   }
 
   async init() {
@@ -147,8 +148,12 @@ export class LfpBlocks {
     } finally {
       this.busy.set(pid, this.busy.get(pid) - 1);
     }
-    // fetch the neighbours while nobody is waiting, so the next step is instant
-    setTimeout(() => this._prefetch(pid, [k1 + 1, k1 + 2, k0 - 1]), 0);
+    // stepping or playing forward: fetch the next block while nobody is waiting.
+    // Not after a jump: the reader is shared, and a prefetch would make the
+    // next jump wait behind it.
+    const last = this.lastRead.get(pid);
+    this.lastRead.set(pid, [k0, k1]);
+    if (last && k0 >= last[0] && k0 <= last[1] + 1) setTimeout(() => this._prefetch(pid, [k1 + 1]), 0);
     const nonEmpty = blocks.filter((b) => b.t.length);
     if (!nonEmpty.length) return blocks[0];
     return assemble(nonEmpty, t0, t1);

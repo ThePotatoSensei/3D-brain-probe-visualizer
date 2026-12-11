@@ -7,7 +7,8 @@ import numpy as np
 
 from .datasets.base import NotCached, SessionData
 from .encode import clean, enc
-from .signal import band_range, bandpass, bin_spikes, envelope, gaussian_smooth, mean_bins, minmax_decimate
+from .signal import (band_range, bandpass, bin_spikes, detect_ripples, envelope, gaussian_smooth, mean_bins,
+                     minmax_decimate, spectrogram)
 
 
 class SessionView:
@@ -140,7 +141,7 @@ class SessionView:
         return out
 
     def traces(self, t0, t1, lfp_channels=(), areas=(), band="none", width=1200, good_only=True,
-               pop_bin=0.005, pop_sigma=0.01, spike_channels=(), spike_radius=2) -> dict:
+               pop_bin=0.005, pop_sigma=0.01, spike_channels=(), spike_radius=2, spectro=()) -> dict:
         s = self.s
         t0, t1 = max(0.0, float(t0)), min(float(t1), s.duration)
         out = {"t0": t0, "t1": t1, "lfp": [], "pop": [], "missing": []}
@@ -152,7 +153,9 @@ class SessionView:
             pid = self._probe_of_channel.get(int(c))
             if pid is not None:
                 by_probe.setdefault(pid, []).append(int(c))
-        pad = 0.5 if br else 0.0
+        spectro = {int(c) for c in spectro}
+        out["spectro"] = []
+        pad = 0.5 if (br or spectro) else 0.0
         for pid, chans in by_probe.items():
             try:
                 t, data, ids = s.lfp(pid, t0 - pad, t1 + pad, chans)
@@ -162,6 +165,11 @@ class SessionView:
             if len(t) == 0:
                 continue
             fs = s.lfp_fs.get(pid) or 1.0 / np.median(np.diff(t))
+            for i, cid in enumerate(ids):
+                if int(cid) in spectro:
+                    tc, f, db = spectrogram(t, data[i], fs, t0, t1, cols=min(400, max(50, int(width) // 3)))
+                    rip = [r for r in detect_ripples(t, data[i], fs) if t0 <= r["peak"] <= t1]
+                    out["spectro"].append({"channel_id": int(cid), "t": enc(tc, "f64"), "f": enc(f), "db": enc(db.ravel()), "ripples": rip})
             if br:
                 data = bandpass(data, fs, *br)
             keep = (t >= t0) & (t <= t1)

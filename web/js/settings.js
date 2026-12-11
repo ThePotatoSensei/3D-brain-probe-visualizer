@@ -10,7 +10,8 @@ const BANDS = [
 ];
 
 export class SettingsPanel {
-  constructor({ getAreas, onPresetSave, onPresetLoad }) {
+  constructor({ getAreas, onPresetSave, onPresetLoad, onDiagnostics }) {
+    this.onDiagnostics = onDiagnostics;
     this.getAreas = getAreas;
     this.onPresetSave = onPresetSave;
     this.onPresetLoad = onPresetLoad;
@@ -98,6 +99,7 @@ export class SettingsPanel {
     parts.push(this.check("showProbes", "Show probe shafts and names"));
     parts.push(this.select("probeShape", "Probe shape", [["straight", "Straight (fitted line)"], ["registered", "As registered (can bend)"]]));
     parts.push(this.check("showOutside", "Show channels above the brain"));
+    parts.push(this.check("showStimulus", "Show what was on the mouse's screen"));
     parts.push(this.check("dimUnselected", "Dim channels outside the selection"));
     parts.push(this.select("clipAxis", "Cut the brain", [["none", "No cut"], ["lr", "Left / right (sagittal)"], ["ap", "Front / back (coronal)"], ["dv", "Top / bottom (horizontal)"]]));
     if (s.clipAxis !== "none") parts.push(this.range("clipPos", "Cut position", 0, 1, 0.005, (v) => `${Math.round(v * 100)}%`));
@@ -121,7 +123,7 @@ export class SettingsPanel {
     parts.push(this.range("maxPopRows", "Max firing-rate rows", 0, 10, 1));
     parts.push(this.range("traceHeight", "Row height", 40, 160, 5, (v) => `${v} px`));
     const rows = h("div", { class: "field" }, h("span", {}, "Rows"));
-    for (const [k, label] of [["lfp", "LFP"], ["channelSpikes", "Spikes under each LFP row"], ["pop", "Population firing rate"], ["running", "Running speed"], ["pupil", "Pupil diameter"], ["stimulus", "Visual stimulation"], ["events", "Licks, rewards, image changes"]]) {
+    for (const [k, label] of [["lfp", "LFP"], ["channelSpikes", "Spikes under each LFP row"], ["spectro", "Spectrogram under each LFP row (first 6)"], ["ripples", "Mark ripples (150–250 Hz events)"], ["pop", "Population firing rate"], ["running", "Running speed"], ["pupil", "Pupil diameter"], ["stimulus", "Visual stimulation"], ["events", "Licks, rewards, image changes"]]) {
       const cb = h("input", { type: "checkbox", checked: s.rows[k] });
       cb.addEventListener("change", () => this._set("rows", { ...store.get("settings").rows, [k]: cb.checked }));
       rows.append(h("label", { class: "row" }, cb, label));
@@ -135,6 +137,11 @@ export class SettingsPanel {
       h("button", { class: "btn", onclick: () => this.onPresetSave() }, "Save preset"),
       h("button", { class: "btn", onclick: () => this.onPresetLoad() }, "Load preset"),
       h("button", { class: "btn ghost", onclick: () => { store.set({ settings: structuredClone(DEFAULT_SETTINGS) }); this.render(); } }, "Reset")));
+
+    parts.push(h("div", { class: "section-title" }, "Something looks wrong?"));
+    parts.push(h("p", { class: "muted", style: { fontSize: "11px", marginTop: "-2px" } },
+      "Copies a short technical summary of the open session (probe positions, what data loaded, errors) that you can paste to whoever helps you. No personal data."));
+    parts.push(h("button", { class: "btn", onclick: () => this.onDiagnostics?.() }, "Copy diagnostics"));
 
     this.body.replaceChildren(...parts);
   }

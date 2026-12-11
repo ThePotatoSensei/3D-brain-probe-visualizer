@@ -66,6 +66,14 @@ def test_download_open_and_query(client):
     assert dec(tr["pop"][0]["y"]).mean() > 0
     assert len(dec(tr["running"]["t"])) > 100
 
+    # spectrogram and ripples for an LFP channel
+    tr = client.get("/api/datasets/demo/sessions/1001/traces",
+                    params={"t0": 100, "t1": 104, "lfp": ca1, "spectro": ca1}).json()
+    sp = tr["spectro"][0]
+    db = dec(sp["db"])
+    assert sp["channel_id"] == ca1 and len(dec(sp["t"])) * len(dec(sp["f"])) == len(db) and np.isfinite(db).all()
+    assert dec(sp["f"]).max() <= 301 and isinstance(sp["ripples"], list)
+
     # spikes of the neurons on a channel, for the per-channel trace rows
     busy = max(set(meta["units"]["channel_ids"]), key=meta["units"]["channel_ids"].count)
     tr = client.get("/api/datasets/demo/sessions/1001/traces",

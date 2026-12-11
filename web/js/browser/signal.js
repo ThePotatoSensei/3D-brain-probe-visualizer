@@ -131,3 +131,64 @@ export function rng(seed) {
   next.normal = () => { const u = Math.max(1e-12, next()), v = next(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
   return next;
 }
+
+// Spectrogram of one signal: Hann windows of ~0.4 s, about `cols` columns.
+// Power is multiplied by frequency (cancels the 1/f fall-off, so ripples and
+// gamma stand out) and returned in dB. -> {t: centre times, f: Hz, db: Float32Array[cols × nf]}
+export function spectrogram(t, x, fs, { fmax = 300, cols = 300, t0 = t[0], t1 = t[t.length - 1] } = {}) {
+  const N = pow2(Math.round(fs * 0.4));
+  const half = N >> 1;
+  const nf = Math.min(half, Math.floor((fmax * N) / fs));
+  const win = Float64Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (N - 1)));
+  const a = lowerBound(t, t0), b = lowerBound(t, t1);
+  const n = Math.max(1, Math.min(cols, b - a));
+  const tc = new Float64Array(n), db = new Float32Array(n * nf);
+  const re = new Float64Array(N), im = new Float64Array(N);
+  for (let c = 0; c < n; c++) {
+    const centre = a + Math.round(((c + 0.5) * (b - a)) / n);
+    tc[c] = t[Math.min(t.length - 1, centre)];
+    let mean = 0, cnt = 0;
+    for (let i = 0; i < N; i++) { const j = centre - half + i; if (j >= 0 && j < x.length && Number.isFinite(x[j])) { mean += x[j]; cnt++; } }
+    mean = cnt ? mean / cnt : 0;
+    for (let i = 0; i < N; i++) {
+      const j = centre - half + i;
+      re[i] = j >= 0 && j < x.length && Number.isFinite(x[j]) ? (x[j] - mean) * win[i] : 0;
+      im[i] = 0;
+    }
+    fft(re, im);
+    for (let k = 1; k <= nf; k++) {
+      const f = (k * fs) / N;
+      db[c * nf + k - 1] = 10 * Math.log10((re[k] * re[k] + im[k] * im[k]) * f + 1e-30);
+    }
+  }
+  return { t: tc, f: Float32Array.from({ length: nf }, (_, k) => ((k + 1) * fs) / N), db, nf };
+}
+
+// Sharp-wave ripples: 150–250 Hz envelope above mean + 3 SD (of this stretch)
+// for at least 15 ms. Each event gets its peak time and frequency (from the
+// zero crossings of the filtered signal). -> [{start, stop, peak, freq}]
+export function detectRipples(t, x, fs, { lo = 150, hi = 250, sd = 3, minDur = 0.015 } = {}) {
+  if (x.length < fs * 0.2) return [];
+  const band = bandpass(x, fs, lo, hi);
+  const env = bandpass(x, fs, lo, hi, true);
+  let m = 0, s2 = 0;
+  for (const v of env) m += v;
+  m /= env.length;
+  for (const v of env) s2 += (v - m) ** 2;
+  const thr = m + sd * Math.sqrt(s2 / env.length), edge = m + Math.sqrt(s2 / env.length);
+  const out = [];
+  for (let i = 0; i < env.length; i++) {
+    if (env[i] < thr) continue;
+    let a = i, b = i;
+    while (a > 0 && env[a - 1] > edge) a--;
+    while (b < env.length - 1 && env[b + 1] > edge) b++;
+    if (t[b] - t[a] >= minDur) {
+      let pk = a, zc = 0;
+      for (let j = a; j <= b; j++) { if (env[j] > env[pk]) pk = j; if (j > a && (band[j - 1] < 0) !== (band[j] < 0)) zc++; }
+      const prev = out[out.length - 1];
+      if (prev && t[a] - prev.stop < 0.015) { prev.stop = t[b]; } else out.push({ start: t[a], stop: t[b], peak: t[pk], freq: Math.round(zc / 2 / Math.max(1e-6, t[b] - t[a])) });
+    }
+    i = b;
+  }
+  return out;
+}

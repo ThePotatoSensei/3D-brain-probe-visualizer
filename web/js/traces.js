@@ -2,6 +2,7 @@
 // stimulus, task events), one uPlot chart per row, all sharing the time cursor.
 
 import uPlot from "uplot";
+import { lut } from "./colormaps.js";
 import { bisect, fmtNum, h, niceNumber } from "./util.js";
 
 const PALETTE = ["#4e9be6", "#ff9a3c", "#59c15a", "#ef5b5b", "#b28ae0", "#c4876e", "#f08ccd", "#c7cc4a", "#3fd1e0", "#a0a0a0"];
@@ -31,8 +32,15 @@ export class TracePanel {
   // specs: [{key, kind, label, color, unit, note}]
   setRows(specs, settings) {
     this.settings = settings;
-    const sig = JSON.stringify(specs.map((s) => [s.key, s.label, s.color, s.nUnits])) + settings.traceHeight;
+    // rebuild the charts only when rows change; titles and notes update in place
+    const sig = JSON.stringify(specs.map((s) => [s.key, s.color, s.nUnits, s.kind, !!s.lfpId || s.lfpId === 0])) + settings.traceHeight;
     if (sig === this._sig) {
+      for (const row of this.rows) {
+        const next = specs.find((x) => x.key === row.spec.key);
+        if (!next) continue;
+        if (next.label !== row.spec.label) row.el.querySelector(".label").textContent = next.label;
+        row.spec = next;
+      }
       this.updateNotes(Object.fromEntries(specs.map((s) => [s.key, s.note || ""])));
       this._refreshData();
       return;
@@ -65,7 +73,7 @@ export class TracePanel {
   _rasterPx(spec) { return this._lanes(spec) ? this._lanes(spec) * LANE + 6 : 0; }
 
   _height(spec, last) {
-    const base = spec.kind === "stimulus" ? 34 : spec.kind === "events" ? 40
+    const base = spec.kind === "stimulus" ? 34 : spec.kind === "events" ? 40 : spec.kind === "spectro" ? 96
       : spec.kind === "lfp" && !spec.lfpId && spec.lfpId !== 0 ? 10 : this.settings.traceHeight;
     return base + this._rasterPx(spec) + (last ? 24 : 0) + 18;
   }
@@ -113,7 +121,10 @@ export class TracePanel {
       this.onSeek?.(plot.posToVal(x, "x"));
     };
     plot.over.addEventListener("pointerdown", (e) => { dragging = true; plot.over.setPointerCapture(e.pointerId); seek(e); });
-    plot.over.addEventListener("pointermove", (e) => { if (dragging) seek(e); });
+    plot.over.addEventListener("pointermove", (e) => {
+      if (dragging) { seek(e); return; }
+      plot.over.title = this._hoverText(row, plot, e);
+    });
     plot.over.addEventListener("pointerup", () => { dragging = false; });
     return plot;
   }
@@ -160,7 +171,7 @@ export class TracePanel {
         }
         return b.stimulusStep;
       }
-      case "events": return { t: new Float64Array([b.t0, b.t1]), y: new Float32Array([NaN, NaN]) };
+      case "events": case "spectro": return { t: new Float64Array([b.t0, b.t1]), y: new Float32Array([NaN, NaN]) };
       default: return null;
     }
   }
@@ -185,7 +196,7 @@ export class TracePanel {
   _yRange(row) {
     const { spec, data } = row;
     if (spec.kind === "stimulus") return [-0.08, 1.25];
-    if (spec.kind === "events") return [0, 1];
+    if (spec.kind === "events" || spec.kind === "spectro") return [0, 1];
     if (this.settings.scaleMode === "locked" && row.locked) return row.locked;
     // leave room at the bottom of a channel row for its spike raster
     const rf = spec.kind === "lfp" && this._lanes(spec) ? Math.min(0.8, this._rasterPx(spec) / Math.max(1, this._height(spec, row.last) - 18 - (row.last ? 24 : 0))) : 0;
@@ -267,6 +278,99 @@ export class TracePanel {
     this._drawRuler();
   }
 
+  // spectrogram as a picture: built once per buffer (log frequency axis), then stretched to the time axis
+  _spectroImage(sg) {
+    if (sg._img) return sg._img;
+    const { t, f, db, nf } = sg;
+    const nc = t.length, H = 96, F0 = 2, F1 = Math.min(300, f[nf - 1]);
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, nc); c.height = H;
+    const ctx = c.getContext("2d"), img = ctx.createImageData(c.width, H);
+    // colour range: robust limits over the whole picture
+    const vals = Array.from(db).filter(Number.isFinite).sort((a, b) => a - b);
+    const lo = vals[Math.floor(vals.length * 0.05)] ?? 0, hi = vals[Math.floor(vals.length * 0.995)] ?? 1;
+    const L = lut("inferno"), df = f[1] - f[0] || 1;
+    for (let y = 0; y < H; y++) {
+      const fy = Math.exp(Math.log(F1) - ((y + 0.5) / H) * (Math.log(F1) - Math.log(F0)));
+      const k = Math.min(nf - 1, Math.max(0, Math.round(fy / df) - 1));
+      for (let x = 0; x < nc; x++) {
+        const v = Math.min(1, Math.max(0, (db[x * nf + k] - lo) / (hi - lo || 1)));
+        const li = Math.round(v * 255) * 3, o = (y * nc + x) * 4;
+        img.data[o] = L[li] * 255; img.data[o + 1] = L[li + 1] * 255; img.data[o + 2] = L[li + 2] * 255; img.data[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    sg._img = { canvas: c, F0, F1 };
+    return sg._img;
+  }
+
+  _drawSpectro(u, row) {
+    const sg = this.buffer?.spectro?.get(row.spec.lfpId);
+    const { ctx } = u, { left, top, width, height } = u.bbox, px = uPlot.pxRatio;
+    if (!sg || sg.t.length < 2) {
+      ctx.fillStyle = AXIS; ctx.font = `${11 * px}px system-ui`;
+      ctx.fillText("waiting for LFP…", left + 6 * px, top + height / 2);
+      return;
+    }
+    const im = this._spectroImage(sg);
+    const dt = (sg.t[sg.t.length - 1] - sg.t[0]) / (sg.t.length - 1);
+    const xa = u.valToPos(sg.t[0] - dt / 2, "x", true), xb = u.valToPos(sg.t[sg.t.length - 1] + dt / 2, "x", true);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(left, top, width, height); ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(im.canvas, xa, top, xb - xa, height);
+    const yOf = (hz) => top + height * (Math.log(im.F1) - Math.log(hz)) / (Math.log(im.F1) - Math.log(im.F0));
+    // ripples: boxes in the 150–250 Hz band
+    if (row.spec.ripples !== false) {
+      ctx.strokeStyle = "#4cc2ff"; ctx.lineWidth = 1.5 * px;
+      for (const r of sg.ripples) {
+        const a = u.valToPos(r.start, "x", true), b = u.valToPos(r.stop, "x", true);
+        ctx.strokeRect(a, yOf(250), Math.max(3 * px, b - a), yOf(150) - yOf(250));
+      }
+    }
+    ctx.restore();
+    // frequency scale on the right
+    ctx.fillStyle = AXIS; ctx.font = `${10 * px}px system-ui`;
+    for (const hz of [5, 20, 80, 200]) {
+      if (hz < im.F0 || hz > im.F1) continue;
+      const y = yOf(hz);
+      ctx.fillRect(left + width, y, 4 * px, 1 * px);
+      ctx.fillText(`${hz} Hz`, left + width + 7 * px, y + 3.5 * px);
+    }
+  }
+
+  // tooltip text: neuron rates on the raster, frequency on the spectrogram
+  _hoverText(row, plot, e) {
+    const r = plot.over.getBoundingClientRect();
+    const y = e.clientY - r.top, x = e.clientX - r.left;
+    const spec = row.spec;
+    if (spec.kind === "spectro") {
+      const sg = this.buffer?.spectro?.get(spec.lfpId);
+      if (!sg) return "";
+      const im = this._spectroImage(sg);
+      const hz = Math.exp(Math.log(im.F1) - (y / r.height) * (Math.log(im.F1) - Math.log(im.F0)));
+      const t = plot.posToVal(x, "x");
+      const rip = sg.ripples.find((q) => t >= q.start - 0.01 && t <= q.stop + 0.01);
+      return `${hz.toFixed(hz < 20 ? 1 : 0)} Hz at ${t.toFixed(3)} s${rip ? ` · ripple, ${rip.freq} Hz, ${Math.round((rip.stop - rip.start) * 1000)} ms` : ""}`;
+    }
+    if (spec.kind === "lfp" && this._lanes(spec) && this.buffer?.chSpikes) {
+      const lanes = this._lanes(spec), rasterTop = r.height - (this._rasterPx(spec) - 3);
+      if (y < rasterTop - 2) return "";
+      const lane = Math.floor((y - rasterTop) / LANE);
+      const sp = this.buffer.chSpikes.get(spec.channelId);
+      if (!sp || lane < 0 || lane >= lanes) return "";
+      const span = this.buffer.t1 - this.buffer.t0;
+      const lines = [];
+      sp.unitIds.forEach((id, k) => {
+        if (k % lanes !== lane) return;
+        const n = sp.offsets[k + 1] - sp.offsets[k];
+        lines.push(`neuron ${id}: ${fmtNum(n / span)} spikes/s here (${n} spikes in ${span.toFixed(1)} s)`);
+      });
+      return lines.join("\n");
+    }
+    return "";
+  }
+
   // cursor line, scale bar, run threshold, events
   _drawOverlay(u, row) {
     const { ctx } = u;
@@ -314,6 +418,22 @@ export class TracePanel {
       ctx.font = `${10 * px}px system-ui`;
       ctx.fillStyle = AXIS;
       ctx.fillText("changes · licks · rewards", left + width + 6 * px, top + height * 0.55);
+    }
+
+    if (spec.kind === "spectro") this._drawSpectro(u, row);
+
+    // ripples found on this channel: a mark at the top with the frequency
+    if (spec.kind === "lfp" && spec.ripples && spec.lfpId != null) {
+      const sg = this.buffer?.spectro?.get(spec.lfpId);
+      ctx.fillStyle = "#4cc2ff";
+      ctx.font = `${10 * px}px system-ui`;
+      for (const r of sg?.ripples || []) {
+        const x = u.valToPos(r.peak, "x", true);
+        if (x < left || x > left + width) continue;
+        const xa = u.valToPos(r.start, "x", true), xb = u.valToPos(r.stop, "x", true);
+        ctx.fillRect(xa, top, Math.max(2 * px, xb - xa), 3 * px);
+        ctx.fillText(`ripple ${r.freq} Hz`, x + 4 * px, top + 13 * px);
+      }
     }
 
     // spike raster: one lane per neuron near this channel
