@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS = {
   probeShape: "straight", // "straight" | "registered"
   showOutside: false,    // channels above the brain surface
   showStimulus: true,    // small screen with what the mouse saw
+  showBehaviour: true,   // eye with pupil size, running, licks
   dimUnselected: true,
   clipAxis: "none",      // "none" | "lr" | "ap" | "dv"
   clipPos: 0.5,

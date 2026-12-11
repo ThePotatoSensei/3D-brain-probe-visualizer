@@ -51,6 +51,7 @@
       <section class="view3d" id="view3d">
         <div class="overlay top-left" id="time-readout">t = 0.000 s</div>
         <div class="overlay top-right cam-buttons">
+          <button class="btn small" id="btn-behav" title="Show / hide the mouse's pupil, running and licks">Behaviour</button>
           <button class="btn small" id="btn-stim" title="Show / hide what was on the mouse's screen">Stimulus</button>
           <button class="btn small" data-cam="iso">3D</button>
           <button class="btn small" data-cam="top">Top</button>
@@ -62,7 +63,14 @@
         <div class="overlay bottom-right probe-legend" id="probe-legend"></div>
         <div class="tooltip" id="tooltip" hidden></div>
         <div class="pick-menu" id="pick-menu" hidden></div>
-        <div class="stim-panel" id="stim-panel" hidden></div>
+        <div class="float-panel stim-panel" id="stim-panel" hidden>
+          <div class="fp-head" title="Drag to move"><span>Stimulus</span><button class="fp-close" data-setting="showStimulus" title="Hide">&#10005;</button></div>
+          <div class="fp-body" id="stim-body"></div>
+        </div>
+        <div class="float-panel behav-panel" id="behav-panel" hidden>
+          <div class="fp-head" title="Drag to move"><span>Behaviour</span><button class="fp-close" data-setting="showBehaviour" title="Hide">&#10005;</button></div>
+          <div class="fp-body" id="behav-body"></div>
+        </div>
         <div class="loading-card" id="loading" hidden></div>
         <div class="empty-state" id="empty3d">
           <h2>Pick a session to start</h2>
@@ -85,6 +93,7 @@
   </div>
 
   <footer class="timeline-bar">
+    <div class="footer-handle" id="footer-handle" title="Drag to make the timeline taller or shorter (double-click: back to normal)"></div>
     <div class="transport">
       <button class="btn icon" id="btn-prev" title="Previous event">&#9664;&#9664;</button>
       <button class="btn icon primary" id="btn-play" title="Play / pause (space)">&#9654;</button>

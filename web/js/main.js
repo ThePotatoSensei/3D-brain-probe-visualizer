@@ -6,6 +6,7 @@ import { downloadState, fetchPiece } from "./downloads.js";
 import { SettingsPanel } from "./settings.js";
 import { countVisit, track } from "./analytics.js";
 import { Sidebar } from "./sidebar.js";
+import { BehaviourView } from "./behaviour.js";
 import { StimulusView } from "./stimulus.js";
 import { DEFAULT_SELECTION, DEFAULT_SETTINGS, selectedChannels, storage, store } from "./store.js";
 import { Timeline } from "./timeline.js";
@@ -28,7 +29,7 @@ const timeline = new Timeline($("#timeline"), {
   onBookmarkClick: (b) => seek(b.t, { pause: true }),
 });
 const loader = new DataLoader({
-  onTraces: (buf) => { traces.setBuffer(buf); updateTraceRows(); autoFetchLfp(buf.missing); },
+  onTraces: (buf) => { traces.setBuffer(buf); updateTraceRows(); autoFetchLfp(buf.missing); updateBehaviour(); },
   onActivity: (act) => { brain.setActivity(act); renderLegend(); autoFetchLfp(act.missing); maybeRefreshOverview(act.spikes); },
   onError: (e) => { noteError(`data: ${e.message}`); toast(`Loading data failed: ${e.message}`, "error"); },
 });
@@ -89,6 +90,11 @@ async function copyDiagnostics() {
       lfpPending: !!loader._lPending,
     };
     try { out.storage = await (await import("./browser/backend.js")).debugState(); } catch { /* server backend */ }
+    try {
+      const d = await api.stimulus(s.dataset, s.id);
+      out.stimulusTables = d.tables.map((tb) => ({ table: tb.table, n: tb.starts.length, columns: tb.columns || Object.keys(tb.cols),
+        example: Object.fromEntries(Object.entries(tb.cols).map(([k, v]) => [k, v[0]])) }));
+    } catch { /* not available */ }
   }
   out.errors = recentErrors;
   const text = JSON.stringify(out, null, 1);
@@ -917,14 +923,90 @@ document.addEventListener("keydown", (e) => {
 }
 
 // ------------------------------------------------------------------ stimulus screen
-const stimView = new StimulusView($("#stim-panel"));
-// a smaller screen when the 3D view is short, so it does not cover the colour scale
-new ResizeObserver(() => $("#stim-panel").classList.toggle("compact", $("#view3d").clientHeight < 420)).observe($("#view3d"));
+const stimView = new StimulusView($("#stim-body"));
+const behavView = new BehaviourView($("#behav-body"));
+
+// Floating windows over the 3D view: drag by the title, ✕ to hide. The place is
+// remembered as a fraction of the free space, so it survives resizing.
+function floatPanel(panel, key) {
+  const host = $("#view3d"), head = panel.querySelector(".fp-head");
+  const place = (fx, fy) => {
+    const fw = Math.max(0, host.clientWidth - panel.offsetWidth), fh = Math.max(0, host.clientHeight - panel.offsetHeight);
+    panel.style.left = `${Math.round(fx * fw)}px`; panel.style.top = `${Math.round(fy * fh)}px`; panel.style.right = "auto";
+  };
+  const saved = () => storage.get(`panel:${key}`, null);
+  const apply = () => { const p = saved(); if (p && !panel.hidden) place(p.x, p.y); };
+  let drag = null;
+  head.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".fp-close")) return;
+    const r = panel.getBoundingClientRect(), hr = host.getBoundingClientRect();
+    drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, hr };
+    head.setPointerCapture(e.pointerId);
+  });
+  head.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const fw = Math.max(1, host.clientWidth - panel.offsetWidth), fh = Math.max(1, host.clientHeight - panel.offsetHeight);
+    const x = Math.min(fw, Math.max(0, e.clientX - drag.hr.left - drag.dx)), y = Math.min(fh, Math.max(0, e.clientY - drag.hr.top - drag.dy));
+    place(x / fw, y / fh);
+    drag.last = { x: x / fw, y: y / fh };
+  });
+  head.addEventListener("pointerup", () => { if (drag?.last) storage.set(`panel:${key}`, drag.last); drag = null; });
+  head.addEventListener("dblclick", () => { storage.set(`panel:${key}`, null); panel.style.left = panel.style.top = panel.style.right = ""; });
+  panel.querySelector(".fp-close").addEventListener("click", (e) => store.setting(e.currentTarget.dataset.setting, false));
+  new ResizeObserver(apply).observe(host);
+  return apply;
+}
+const placeStim = floatPanel($("#stim-panel"), "stimulus");
+const placeBehav = floatPanel($("#behav-panel"), "behaviour");
+
+// smaller windows when the 3D view is short, so they do not cover the colour scale
+new ResizeObserver(() => {
+  for (const p of document.querySelectorAll(".float-panel")) p.classList.toggle("compact", $("#view3d").clientHeight < 420);
+}).observe($("#view3d"));
+
+// ------------------------------------------------------------------ behaviour window
+function updateBehaviour() {
+  const s = store.get("session"), st = store.get("settings");
+  const has = !!s && (s.meta.has_pupil || (loader.traces?.running?.t?.length ?? 0) > 0);
+  $("#btn-behav").classList.toggle("active", !!st.showBehaviour);
+  $("#btn-behav").hidden = !s;
+  const show = !!(st.showBehaviour && has);
+  const was = $("#behav-panel").hidden;
+  $("#behav-panel").hidden = !show;
+  if (show && was) placeBehav();
+  if (show) behavView.draw(store.get("time"), loader.traces, s.meta.pupil_range, st.runThreshold);
+}
+$("#btn-behav").addEventListener("click", () => {
+  if (!store.get("settings").showBehaviour) track("behaviour-window", "Turned on the behaviour window");
+  store.setting("showBehaviour", !store.get("settings").showBehaviour);
+});
+store.on(["time", "session", "settings"], updateBehaviour);
+
+// the timeline bar: drag its top edge to make it taller or shorter
+{
+  const handle = $("#footer-handle");
+  const setH = (px) => document.documentElement.style.setProperty("--footer-h", `${Math.round(px)}px`);
+  const saved = storage.get("footerH", null);
+  if (saved) setH(saved);
+  let drag = false;
+  handle.addEventListener("pointerdown", (e) => { drag = true; handle.classList.add("drag"); handle.setPointerCapture(e.pointerId); });
+  handle.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    setH(Math.min(Math.max(90, window.innerHeight * 0.65), Math.max(90, window.innerHeight - e.clientY)));
+  });
+  handle.addEventListener("pointerup", () => {
+    drag = false; handle.classList.remove("drag");
+    storage.set("footerH", parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--footer-h")) || null);
+  });
+  handle.addEventListener("dblclick", () => { document.documentElement.style.removeProperty("--footer-h"); storage.set("footerH", null); });
+}
 let stimFor = null;
 function updateStimulus() {
   const s = store.get("session"), on = store.get("settings").showStimulus;
   $("#btn-stim").classList.toggle("active", !!on);
+  const was = $("#stim-panel").hidden;
   $("#stim-panel").hidden = !(on && s);
+  if (on && s && was) placeStim();
   if (!on || !s) return;
   const key = `${s.dataset}/${s.id}`;
   if (stimFor !== key) {

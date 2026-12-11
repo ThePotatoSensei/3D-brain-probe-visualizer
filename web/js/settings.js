@@ -100,6 +100,7 @@ export class SettingsPanel {
     parts.push(this.select("probeShape", "Probe shape", [["straight", "Straight (fitted line)"], ["registered", "As registered (can bend)"]]));
     parts.push(this.check("showOutside", "Show channels above the brain"));
     parts.push(this.check("showStimulus", "Show what was on the mouse's screen"));
+    parts.push(this.check("showBehaviour", "Show the behaviour window (pupil, running, licks)"));
     parts.push(this.check("dimUnselected", "Dim channels outside the selection"));
     parts.push(this.select("clipAxis", "Cut the brain", [["none", "No cut"], ["lr", "Left / right (sagittal)"], ["ap", "Front / back (coronal)"], ["dv", "Top / bottom (horizontal)"]]));
     if (s.clipAxis !== "none") parts.push(this.range("clipPos", "Cut position", 0, 1, 0.005, (v) => `${Math.round(v * 100)}%`));

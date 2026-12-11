@@ -100,6 +100,7 @@ class SessionView:
             "areas": areas,
             "unit_areas": unit_areas,
             "has_pupil": s.pupil() is not None,
+            "pupil_range": self._pupil_range(),
             "events": {k: int(len(v)) for k, v in s.events.items()},
             "epochs": s.stimulus.epochs,
         })
@@ -137,6 +138,14 @@ class SessionView:
             except Exception:  # noqa: BLE001 - no baseline means no ripples, not an error
                 cache[cid] = None
         return cache[cid]
+
+    def _pupil_range(self):
+        pu = self.s.pupil()
+        if pu is None:
+            return None
+        d = np.asarray(pu[1], float)
+        d = d[np.isfinite(d)]
+        return [float(np.percentile(d, 2)), float(np.percentile(d, 98))] if len(d) else None
 
     def units_near(self, channel_id: int, radius: int = 2, good_only: bool = True) -> list[int]:
         """Units whose peak site is within `radius` sites of the channel, on the same probe."""

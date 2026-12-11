@@ -18,7 +18,7 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 var(--font); }
-body { display: grid; grid-template-rows: 48px 1fr 112px; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
+body { display: grid; grid-template-rows: 48px 1fr var(--footer-h, 112px); grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 button, select, input { font: inherit; color: inherit; }
 h2 { font-size: 14px; margin: 0; }
 .muted { color: var(--muted); }
@@ -151,7 +151,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .trace-empty { padding: 20px; color: var(--muted); }
 
 /* ------------------------------------------------------------ timeline */
-.timeline-bar { background: var(--panel); border-top: 1px solid var(--line); display: grid; grid-template-rows: 40px minmax(0, 1fr); min-height: 0; }
+.timeline-bar { position: relative; background: var(--panel); border-top: 1px solid var(--line); display: grid; grid-template-rows: 40px minmax(0, 1fr); min-height: 0; }
 .timeline-wrap { position: relative; min-height: 0; }
 .transport { display: flex; align-items: center; gap: 6px; padding: 4px 12px; overflow-x: auto; scrollbar-width: none; }
 .nav-group { display: inline-flex; align-items: center; gap: 4px; }
@@ -250,10 +250,18 @@ body.sidebar-hidden .sidebar { display: none; }
 .diag { position: fixed; z-index: 60; left: 50%; top: 80px; transform: translateX(-50%); width: min(640px, 94vw); background: var(--panel); box-shadow: 0 10px 40px #000c; }
 
 /* stimulus screen */
-.stim-panel { position: absolute; z-index: 3; left: 12px; top: 36px; background: #0b0e14d9; border: 1px solid var(--line); border-radius: 6px; padding: 4px; width: 200px; }
-.stim-panel[hidden] { display: none; }
-.stim-panel canvas { display: block; width: 192px; height: 120px; border-radius: 3px; image-rendering: auto; }
-.stim-panel .cap { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
+.float-panel { position: absolute; z-index: 4; background: #0b0e14e6; border: 1px solid var(--line); border-radius: 6px; padding: 0 4px 4px; width: 200px; }
+.float-panel[hidden] { display: none; }
+.stim-panel { left: 12px; top: 36px; }
+.behav-panel { right: 12px; top: 44px; }
+.fp-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); padding: 2px 0 3px 2px; cursor: move; user-select: none; touch-action: none; }
+.fp-close { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 12px; padding: 0 2px; }
+.fp-close:hover { color: var(--text); }
+.float-panel canvas { display: block; width: 192px; height: 120px; border-radius: 3px; }
+.float-panel .cap { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
+#btn-behav.active { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--accent); }
+.footer-handle { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: row-resize; z-index: 5; }
+.footer-handle:hover, .footer-handle.drag { background: linear-gradient(transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px); }
 #btn-stim.active { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--accent); }
 
 /* traces under the 3D view (or to its right), whatever the screen width */
@@ -262,13 +270,14 @@ body.traces-below .splitter { cursor: row-resize; }
 body.traces-right .views { grid-template-columns: minmax(0, 1fr) 6px var(--traces-w); grid-template-rows: none; }
 body.traces-right .splitter { cursor: col-resize; }
 @media (max-width: 700px) {
-  .stim-panel { top: 66px; width: 136px; }
-  .stim-panel canvas { width: 128px; height: 80px; }
+  .float-panel { width: 136px; }
+  .stim-panel { top: 66px; }
+  .float-panel canvas { width: 128px; height: 80px; }
   #btn-traces-pos { display: none; }
 }
 #btn-spectro.active { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--accent); color: var(--text); }
-.stim-panel.compact { width: 136px; }
-.stim-panel.compact canvas { width: 128px; height: 80px; }
-.stim-panel.compact .cap { font-size: 10px; }
+.float-panel.compact { width: 136px; }
+.float-panel.compact canvas { width: 128px; height: 80px; }
+.float-panel.compact .cap { font-size: 10px; }
 .lfp-est { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 .lfp-est .big { font-weight: 600; }

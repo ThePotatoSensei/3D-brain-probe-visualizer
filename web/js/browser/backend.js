@@ -669,7 +669,7 @@ export const browserApi = {
     const cur = await openSession(ds, sid);
     if (cur.stimulus) return cur.stimulus;
     const dir = dirOf(ds, sid);
-    let text = await store.call("getText", { dir, name: "stimulus.json" }).catch(() => null);
+    let text = await store.call("getText", { dir, name: "stimulus-v3.json" }).catch(() => null);
     if (!text) {
       let res;
       if (cur.record.sessionUrl) {
@@ -677,7 +677,7 @@ export const browserApi = {
         try { await w.call("open", { key: "s", url: cur.record.sessionUrl }); res = await w.call("stimulus", { key: "s" }); } finally { w.terminate(); }
       } else res = demoStimulus(cur.record.info.stimulus || []);
       text = JSON.stringify(res);
-      await store.call("putText", { dir, name: "stimulus.json", text }).catch(() => null);
+      await store.call("putText", { dir, name: "stimulus-v3.json", text }).catch(() => null);
     }
     cur.stimulus = JSON.parse(text);
     return cur.stimulus;

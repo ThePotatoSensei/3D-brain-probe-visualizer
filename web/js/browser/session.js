@@ -126,7 +126,7 @@ export class BrowserSession {
         good: this.good, mean_rate: rates,
         isi_violations: this.units.isi_violations, presence_ratio: this.units.presence_ratio, amplitude_cutoff: this.units.amplitude_cutoff,
       },
-      areas, unit_areas: unitAreas, has_pupil: !!this.pupil,
+      areas, unit_areas: unitAreas, has_pupil: !!this.pupil, pupil_range: this._pupilRange(),
       events: Object.fromEntries(Object.entries(this.events).map(([k, v]) => [k, v.length])),
       epochs: this.epochs,
       spikes: await this.svc.spikes.progress(),
@@ -159,6 +159,13 @@ export class BrowserSession {
       if (Math.abs(this.ch.depth_index[c] - this.ch.depth_index[i]) <= radius) out.push(k);
     }
     return out;
+  }
+
+  // typical smallest and largest pupil (2nd and 98th percentile), to scale the eye drawing
+  _pupilRange() {
+    if (!this.pupil) return null;
+    const v = Array.from(this.pupil.d).filter(Number.isFinite).sort((a, b) => a - b);
+    return v.length ? [v[Math.floor(v.length * 0.02)], v[Math.floor(v.length * 0.98)]] : null;
   }
 
   // Ripple baseline per LFP channel: envelope values from every 5-s piece seen so

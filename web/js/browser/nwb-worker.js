@@ -272,7 +272,7 @@ function readSession(f) {
 // What each presentation looked like: grating angle, spatial/temporal frequency,
 // phase, contrast, position, size, flash colour, image or movie frame.
 const STIM_COLS = ["orientation", "spatial_frequency", "temporal_frequency", "phase", "contrast", "color",
-  "x_position", "y_position", "size", "frame", "image_name", "stimulus_name", "image_index"];
+  "x_position", "y_position", "size", "frame", "image_name", "stimulus_name", "image_index", "pos"];
 
 function firstNumber(v) {
   if (v == null) return NaN;
@@ -294,8 +294,33 @@ function readStimulusDetails(f) {
     for (const c of STIM_COLS) {
       const v = column(tb, c);
       if (!v) continue;
+      if (c === "pos") {
+        // some tables keep the position as one "[x, y]" column
+        const xy = toStrings(v).map((sv) => (String(sv).match(/-?\d+(\.\d+)?/g) || []).map(Number));
+        if (!t.cols.x_position) t.cols.x_position = xy.map((a) => (a.length > 1 ? a[0] : NaN));
+        if (!t.cols.y_position) t.cols.y_position = xy.map((a) => (a.length > 1 ? a[1] : NaN));
+        continue;
+      }
       t.cols[c] = c === "image_name" || c === "stimulus_name" ? toStrings(v) : Array.from(v, firstNumber);
     }
+    // position under another name: x/y columns or one "[x, y]" column
+    if (!t.cols.x_position || !t.cols.y_position) {
+      for (const name of tb.keys()) {
+        const low = name.toLowerCase();
+        if (!/pos|center|centre|location/.test(low) || /_index$/.test(low)) continue;
+        const v = column(tb, name);
+        if (!v) continue;
+        const strs = toStrings(v);
+        const nums = strs.map((sv) => (String(sv).match(/-?\d+(\.\d+)?(e-?\d+)?/gi) || []).map(Number));
+        if (/(^|[_ ])x([_ ]|$)|_x$|^x_|pos_?x|x_?pos/.test(low)) { if (!t.cols.x_position) t.cols.x_position = nums.map((a) => a[0] ?? NaN); }
+        else if (/(^|[_ ])y([_ ]|$)|_y$|^y_|pos_?y|y_?pos/.test(low)) { if (!t.cols.y_position) t.cols.y_position = nums.map((a) => a[0] ?? NaN); }
+        else if (nums.some((a) => a.length >= 2)) {
+          if (!t.cols.x_position) t.cols.x_position = nums.map((a) => a[0] ?? NaN);
+          if (!t.cols.y_position) t.cols.y_position = nums.map((a) => a[1] ?? NaN);
+        }
+      }
+    }
+    t.columns = tb.keys(); // kept for diagnostics
     out.push(t);
   }
   return out;

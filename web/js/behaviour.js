@@ -1,0 +1,92 @@
+// "Behaviour" window: the mouse's eye with the pupil drawn at its measured size,
+// running speed, and licks / rewards around the time cursor. Pupil size is shown
+// relative to this session's typical range (2nd–98th percentile).
+
+import { h } from "./util.js";
+
+const W = 192, H = 120;
+
+function valueAt(series, t) {
+  if (!series || !series.t || series.t.length === 0) return null;
+  const a = series.t;
+  let lo = 0, hi = a.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < t) lo = m + 1; else hi = m; }
+  const i = Math.min(a.length - 1, lo);
+  const j = i > 0 && Math.abs(a[i - 1] - t) < Math.abs(a[i] - t) ? i - 1 : i;
+  return Math.abs(a[j] - t) < 0.5 ? series.y[j] : null; // nothing measured near this time
+}
+
+const near = (times, t, win) => {
+  if (!times) return false;
+  for (const x of times) if (x >= t - win && x <= t + 0.03) return true;
+  return false;
+};
+
+export class BehaviourView {
+  constructor(el) {
+    this.el = el;
+    this.canvas = h("canvas", { width: W * 2, height: H * 2 });
+    this.caption = h("div", { class: "cap" });
+    el.replaceChildren(this.canvas, this.caption);
+    this.ctx = this.canvas.getContext("2d");
+    this.ctx.scale(2, 2);
+  }
+
+  // buf: the loader's trace buffer; range: [small, large] pupil of the session; runMax: running threshold
+  draw(t, buf, range, runMax) {
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#0b0e14"; ctx.fillRect(0, 0, W, H);
+    const pupil = buf?.pupil ? valueAt(buf.pupil, t) : null;
+    const speed = buf?.running ? valueAt(buf.running, t) : null;
+
+    // eye
+    const cx = 64, cy = 54, rx = 52, ry = 30, iris = 26;
+    ctx.save();
+    ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, 2 * Math.PI); ctx.clip();
+    ctx.fillStyle = "#d9d4cc"; ctx.fillRect(cx - rx, cy - ry, 2 * rx, 2 * ry);
+    const blink = buf?.pupil && pupil != null && !Number.isFinite(pupil);
+    if (blink) {
+      ctx.fillStyle = "#3a2f2a"; ctx.fillRect(cx - rx, cy - ry, 2 * rx, 2 * ry);
+    } else {
+      ctx.fillStyle = "#5b4636"; ctx.beginPath(); ctx.arc(cx, cy, iris, 0, 2 * Math.PI); ctx.fill();
+      let frac = 0.5;
+      if (Number.isFinite(pupil) && range && range[1] > range[0]) frac = Math.min(1, Math.max(0, (pupil - range[0]) / (range[1] - range[0])));
+      const pr = iris * (0.25 + 0.65 * frac);
+      ctx.fillStyle = Number.isFinite(pupil) ? "#050505" : "#2a2a2a";
+      ctx.beginPath(); ctx.arc(cx, cy, pr, 0, 2 * Math.PI); ctx.fill();
+      ctx.fillStyle = "#ffffffaa"; ctx.beginPath(); ctx.arc(cx - pr * 0.45, cy - pr * 0.45, Math.max(1.5, pr * 0.18), 0, 2 * Math.PI); ctx.fill();
+    }
+    ctx.restore();
+    ctx.strokeStyle = "#8693a6"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, 2 * Math.PI); ctx.stroke();
+
+    // running speed bar
+    const bx = 128, by = 18, bw = 14, bh = 72, vmax = Math.max(20, (runMax || 5) * 6);
+    ctx.fillStyle = "#1e2838"; ctx.fillRect(bx, by, bw, bh);
+    if (Number.isFinite(speed)) {
+      const f = Math.min(1, Math.max(0, speed / vmax));
+      ctx.fillStyle = speed > (runMax || 5) ? "#b38bfa" : "#5d6b80";
+      ctx.fillRect(bx, by + bh * (1 - f), bw, bh * f);
+    }
+    const ty = by + bh * (1 - Math.min(1, (runMax || 5) / vmax));
+    ctx.strokeStyle = "#ff6b6b"; ctx.setLineDash([2, 2]); ctx.beginPath(); ctx.moveTo(bx - 3, ty); ctx.lineTo(bx + bw + 3, ty); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "#8693a6"; ctx.font = "9px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("run", bx + bw / 2, by + bh + 11);
+
+    // licks and rewards (Visual Behavior)
+    const ev = buf?.events || {};
+    const lick = near(ev.licks, t, 0.15), reward = near(ev.rewards, t, 0.4);
+    ctx.textAlign = "left"; ctx.font = "10px system-ui";
+    ctx.fillStyle = lick ? "#ffd166" : "#3a4556"; ctx.beginPath(); ctx.arc(160, 30, 5, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillText("lick", 168, 34);
+    ctx.fillStyle = reward ? "#4cc2ff" : "#3a4556"; ctx.beginPath(); ctx.arc(160, 52, 5, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillText("reward", 168, 56);
+
+    const parts = [];
+    if (buf?.pupil) parts.push(blink ? "pupil: blink" : Number.isFinite(pupil) ? `pupil ${pupil.toFixed(1)}${range ? ` (session ${range[0].toFixed(0)}–${range[1].toFixed(0)})` : ""}` : "pupil: no value here");
+    else parts.push("no eye tracking in this session");
+    parts.push(Number.isFinite(speed) ? `running ${speed.toFixed(1)} cm/s` : "running: –");
+    this.caption.textContent = parts.join(" · ");
+  }
+}

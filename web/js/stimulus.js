@@ -58,7 +58,7 @@ export class StimulusView {
   }
 
   setTime(t) {
-    if (!this.data || this.el.hidden) return;
+    if (!this.data || this.el.closest(".float-panel")?.hidden) return;
     const cur = this._current(t);
     if (!cur) {
       if (this.last !== "grey") { this._drawGrey(0.5); this.caption.textContent = "grey screen"; this.last = "grey"; }
@@ -115,7 +115,8 @@ export class StimulusView {
 
   _drawGrating({ ori, sf, tf, phase, contrast, since, gabor, x, y, size }) {
     const d = this.img.data;
-    const th = (ori * Math.PI) / 180, cs = Math.cos(th), sn = Math.sin(th);
+    // Allen's stimuli come from PsychoPy: 0° = vertical bars, angles turn clockwise
+    const th = (-ori * Math.PI) / 180, cs = Math.cos(th), sn = Math.sin(th);
     const drift = tf * since; // cycles moved since the onset
     const sigma = size / 4;
     for (let py = 0; py < H; py++) {
