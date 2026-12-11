@@ -242,6 +242,9 @@ export class Brain3D {
       this.chValid[i] = 1;
     }
     this.probeColor = new Map(meta.probes.map((p, i) => [p.id, PROBE_COLORS[i % PROBE_COLORS.length]]));
+    // dense probes (384 sites, ~20 µm apart) get smaller dots so they stay readable
+    const perProbe = n / Math.max(1, meta.probes.length);
+    this.density = Math.min(1, Math.max(0.45, Math.sqrt(100 / Math.max(1, perProbe))));
     // resting dot colour: grey tinted with the probe colour
     this.chRest = new Float32Array(n * 3);
     const pc = new THREE.Color();
@@ -263,9 +266,10 @@ export class Brain3D {
     for (let k = 0; k < nu; k++) {
       const i = this.chIndex.get(u.channel_ids[k]);
       if (i === undefined || !this.chValid[i]) continue;
-      const ang = hash01(u.ids[k]) * Math.PI * 2, r = 0.035 + 0.04 * hash01(u.ids[k] * 7 + 3);
+      // a Neuropixels shank is 70 µm wide: keep neurons within ~15–40 µm of their channel
+      const ang = hash01(u.ids[k]) * Math.PI * 2, r = 0.015 + 0.025 * hash01(u.ids[k] * 7 + 3);
       this.uPos[k * 3] = this.chPos[i * 3] + Math.cos(ang) * r;
-      this.uPos[k * 3 + 1] = this.chPos[i * 3 + 1] + (hash01(u.ids[k] * 13) - 0.5) * 0.03;
+      this.uPos[k * 3 + 1] = this.chPos[i * 3 + 1] + (hash01(u.ids[k] * 13) - 0.5) * 0.015;
       this.uPos[k * 3 + 2] = this.chPos[i * 3 + 2] + Math.sin(ang) * r;
       this.uValid[k] = 1;
     }
@@ -286,16 +290,28 @@ export class Brain3D {
       const idx = [];
       for (let i = 0; i < n; i++) if (ch.probe_ids[i] === p.id && this.chValid[i]) idx.push(i);
       if (idx.length < 2) continue;
-      idx.sort((a, b) => this.chPos[a * 3 + 1] - this.chPos[b * 3 + 1]);
-      const lo = new THREE.Vector3().fromArray(this.chPos, idx[0] * 3);
-      const hi = new THREE.Vector3().fromArray(this.chPos, idx[idx.length - 1] * 3);
-      const dir = hi.clone().sub(lo).normalize();
-      const top = hi.clone().addScaledVector(dir, 0.6);
-      const tip = lo.clone().addScaledVector(dir, -0.08);
+      // follow the real track: channels from tip to top, averaged in small groups
+      // (positions come from histology, so tracks are slightly bent)
+      idx.sort((a, b) => (ch.depth_index[a] - ch.depth_index[b]) || (this.chPos[a * 3 + 1] - this.chPos[b * 3 + 1]));
+      const group = Math.max(3, Math.round(idx.length / 20));
+      const pts = [];
+      for (let g = 0; g < idx.length; g += group) {
+        const c = new THREE.Vector3();
+        const part = idx.slice(g, g + group);
+        for (const i of part) c.add(new THREE.Vector3().fromArray(this.chPos, i * 3));
+        pts.push(c.multiplyScalar(1 / part.length));
+      }
+      if (pts.length < 2) pts.push(new THREE.Vector3().fromArray(this.chPos, idx[idx.length - 1] * 3));
+      const last = pts[pts.length - 1], first = pts[0];
+      const dir = last.clone().sub(pts[Math.max(0, pts.length - 4)]).normalize(); // direction near the top
+      const tipDir = pts[Math.min(pts.length - 1, 3)].clone().sub(first).normalize();
+      const top = last.clone().addScaledVector(dir, 0.6);
+      const tip = first.clone().addScaledVector(tipDir, -0.06);
+      const track = pts.length > 2 ? new THREE.CatmullRomCurve3(pts).getPoints(Math.min(200, pts.length * 6)) : pts;
       const color = this.probeColor.get(p.id);
       const line = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([tip, top]),
-        new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.55 }),
+        new THREE.BufferGeometry().setFromPoints([tip, ...track, top]),
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.7 }),
       );
       const label = textSprite(p.name, color);
       label.position.copy(top).addScaledVector(dir, 0.18);
@@ -436,7 +452,7 @@ export class Brain3D {
     const s = this.settings, meta = this.meta;
     if (!s || !meta || !this.chBase) return;
     const L = lut(s.colormap);
-    const dot = 0.075 * s.dotSize;
+    const dot = 0.075 * s.dotSize * (this.density || 1);
     const n = meta.channels.ids.length;
     const sel = this.selected;
     const a = this.activity;
