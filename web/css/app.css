@@ -242,3 +242,8 @@ body.sidebar-hidden .sidebar { display: none; }
   }
 }
 .seg button { white-space: nowrap; }
+
+.muted.small, p.small { font-size: 11px; margin: 4px 0; }
+.lfp-dl { margin-top: 10px; }
+.lfp-dl .radio-group label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.warn-text { color: #ffb347; }

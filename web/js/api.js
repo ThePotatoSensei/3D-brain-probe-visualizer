@@ -103,3 +103,6 @@ export function dec(obj) {
   arr.shape = obj.shape;
   return arr;
 }
+
+// does the active backend offer this call? (the website has a few the server does not)
+export async function supports(name) { return typeof (await backend())[name] === "function"; }

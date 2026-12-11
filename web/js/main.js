@@ -247,6 +247,8 @@ function updateTraceRows() {
     const nU = sp ? sp.unitIds.length : null;
     const what = [st.rows.lfp ? "LFP" : null, nU != null ? (nU ? `${nU} neuron${nU === 1 ? "" : "s"}` : "no neurons here") : null].filter(Boolean).join(" + ");
     let note = st.rows.lfp && lfpId != null && missing.has(lfpId) ? lfpNote(missing.get(lfpId), probe?.name) : undefined;
+    const lb = loader.lfpBuf, [vw0, vw1] = traceWindow();
+    if (!note && st.rows.lfp && lfpId != null && loader.traces?.lfpLoading && !(lb && lb.t0 <= vw0 + 1e-6 && lb.t1 >= vw1 - 1e-6)) note = "Loading LFP…";
     if (!note && sp?.loading) note = `Spike times still downloading (${Math.round((loader.traces?.spikes?.fraction || 0) * 100)}%)`;
     if (!note && st.rows.lfp && lfpId == null) note = "No LFP recorded on this probe";
     specs.push({
@@ -332,7 +334,7 @@ function renderProbeLegend() {
     eye.addEventListener("click", () => toggleHidden("probes", p.id, !off));
     const mine = clashes.filter((c) => c.a === p.id || c.b === p.id);
     const warn = mine.length ? h("span", {
-      class: "warn", title: mine.map((c) => `Passes ${Math.round(c.dist * 1000)} µm from ${name(c.a === p.id ? c.b : c.a)} in the Allen positions: two probes cannot really be this close, so one of the two placements is probably off`).join("\n"),
+      class: "warn", title: mine.map((c) => `Passes ${Math.round(c.dist * 1000)} µm from ${name(c.a === p.id ? c.b : c.a)} in the Allen positions. Shanks are 70 µm wide, so the two would touch: one of the two placements is probably off`).join("\n"),
     }, "⚠") : null;
     return h("div", { class: off ? "off" : "" }, eye, h("span", { class: "name" }, p.name), warn,
       h("span", { class: "muted" }, p.lfp ? "LFP" : "no LFP"),

@@ -463,7 +463,8 @@ export class Brain3D {
   isOutside(i) { return !!this.chOutside?.[i]; }
 
   // pairs of probes whose shanks (inside the brain) come closer than `limit` mm
-  probeClashes(limit = 0.15) {
+  // (a shank is 70 µm wide: two centre lines closer than that would mean the probes touch)
+  probeClashes(limit = 0.07) {
     const out = [];
     const axes = [...(this.probeAxes || new Map()).entries()];
     for (let a = 0; a < axes.length; a++) {

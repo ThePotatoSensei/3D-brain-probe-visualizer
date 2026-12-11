@@ -174,14 +174,16 @@ export class BrowserSession {
       byProbe.get(p).push(c);
     }
     const pad = br ? 0.5 : 0;
-    for (const [pid, chans] of byProbe) {
+    // all probes at once: each has its own reader
+    const reads = await Promise.all([...byProbe].map(async ([pid, chans]) => {
       const probe = this.probes.find((p) => p.id === pid);
-      if (!probe?.lfp) { out.missing.push({ piece: `lfp_${pid}`, message: `No LFP file for ${probe?.name || pid}`, channels: chans, permanent: true }); continue; }
-      let L;
-      try { L = await this.svc.lfp(pid, t0 - pad, t1 + pad); } catch (e) {
-        out.missing.push({ piece: `lfp_${pid}`, message: `LFP for ${probe.name} could not be read (${e.message})`, channels: chans, permanent: true });
-        continue;
+      if (!probe?.lfp) return { pid, chans, probe, err: `No LFP file for ${probe?.name || pid}` };
+      try { return { pid, chans, probe, L: await this.svc.lfp(pid, t0 - pad, t1 + pad) }; } catch (e) {
+        return { pid, chans, probe, err: `LFP for ${probe.name} could not be read (${e.message})` };
       }
+    }));
+    for (const { pid, chans, L, err } of reads) {
+      if (err) { out.missing.push({ piece: `lfp_${pid}`, message: err, channels: chans, permanent: true }); continue; }
       const n = L.t.length;
       if (!n) continue;
       const col = new Map(Array.from(L.ids, (id, j) => [Number(id), j]));
@@ -277,18 +279,20 @@ export class BrowserSession {
       ch.ids.forEach((_, i) => { if (ch.probe_ids[i] === p.id) ci.push(i); });
       this.unitProbe.forEach((pp, k) => { if (pp === p.id && this.unitCh[k] >= 0) ui.push(k); });
       if (!ci.length || !ui.length) continue;
-      const w = new Float32Array(ci.length * ui.length);
-      ci.forEach((c, r) => {
-        ui.forEach((k, q) => {
+      // sparse: for each channel only the neurons close enough to matter
+      for (const c of ci) {
+        const ks = [], ws = [];
+        for (const k of ui) {
           const uc = this.unitCh[k];
           let d2;
           if ([ch.ap[c], ch.dv[c], ch.lr[c], ch.ap[uc], ch.dv[uc], ch.lr[uc]].every(Number.isFinite)) {
             d2 = (ch.ap[c] - ch.ap[uc]) ** 2 + (ch.dv[c] - ch.dv[uc]) ** 2 + (ch.lr[c] - ch.lr[uc]) ** 2;
           } else d2 = ((ch.depth_index[c] - ch.depth_index[uc]) * 20) ** 2;
-          w[r * ui.length + q] = Math.exp(-0.5 * d2 / (spread * spread));
-        });
-      });
-      blocks.push({ ci, ui, w });
+          const wq = Math.exp(-0.5 * d2 / (spread * spread));
+          if (wq >= 1e-3) { ks.push(k); ws.push(wq); }
+        }
+        if (ks.length) blocks.push({ c, ks: Int32Array.from(ks), ws: Float32Array.from(ws) });
+      }
     }
     this._weights = { key, blocks };
     return blocks;
@@ -308,22 +312,19 @@ export class BrowserSession {
     for (let k = 0; k < this.nUnits; k++) {
       const row = counts.subarray(k * W, (k + 1) * W);
       if (Number.isNaN(row[0]) || (good_only && !this.good[k])) { rates.fill(NaN, k * nBins, (k + 1) * nBins); continue; }
-      const r = gaussianSmooth(row.map((x) => x / bin), 1);
+      for (let j = 0; j < W; j++) row[j] /= bin;
+      const r = gaussianSmooth(row, 1);
       rates.set(r.subarray(pad, pad + nBins), k * nBins);
     }
     out.unit_rates = rates;
     const nCh = this.ch.ids.length;
     if (mode === "spikes") {
       const vals = new Float32Array(nCh * nBins);
-      for (const { ci, ui, w } of this._glowWeights(spread)) {
-        for (let r = 0; r < ci.length; r++) {
-          const base = ci[r] * nBins;
-          for (let q = 0; q < ui.length; q++) {
-            const wq = w[r * ui.length + q];
-            if (wq < 1e-3) continue;
-            const off = ui[q] * nBins;
-            for (let j = 0; j < nBins; j++) { const v = rates[off + j]; if (v === v) vals[base + j] += wq * v; }
-          }
+      for (const { c, ks, ws } of this._glowWeights(spread)) {
+        const base = c * nBins;
+        for (let q = 0; q < ks.length; q++) {
+          const wq = ws[q], off = ks[q] * nBins;
+          for (let j = 0; j < nBins; j++) { const v = rates[off + j]; if (v === v) vals[base + j] += wq * v; }
         }
       }
       out.channel_values = vals;
@@ -332,10 +333,12 @@ export class BrowserSession {
       const br = bandRange(band) || [150, 250];
       const vals = new Float32Array(nCh * nBins).fill(NaN);
       const edges = Float64Array.from({ length: nBins + 1 }, (_, j) => t0 + j * bin);
-      for (const p of this.probes) {
-        if (!p.lfp) { out.missing.push({ piece: `lfp_${p.id}`, message: `No LFP for ${p.name}`, permanent: true }); continue; }
-        let L;
-        try { L = await this.svc.lfp(p.id, t0 - 0.5, t1 + 0.5); } catch (e) { out.missing.push({ piece: `lfp_${p.id}`, message: e.message, permanent: true }); continue; }
+      const reads = await Promise.all(this.probes.map(async (p) => {
+        if (!p.lfp) return { p, err: `No LFP for ${p.name}` };
+        try { return { p, L: await this.svc.lfp(p.id, t0 - 0.5, t1 + 0.5) }; } catch (e) { return { p, err: e.message }; }
+      }));
+      for (const { p, L, err } of reads) {
+        if (err) { out.missing.push({ piece: `lfp_${p.id}`, message: err, permanent: true }); continue; }
         const n = L.t.length;
         if (n < 8) continue;
         for (let j = 0; j < L.nch; j++) {

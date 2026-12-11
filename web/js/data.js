@@ -46,57 +46,100 @@ export class DataLoader {
 
   reset(session) {
     this.session = session;
-    this.traces = null; this.tracesKey = null; this._tAbort?.abort(); this._tPending = null;
+    this.traces = null; this.fast = null; this._tAbort?.abort(); this._tPending = null;
+    this.lfpBuf = null; this._lAbort?.abort(); this._lPending = null;
     this.activity = null; this.activityKey = null; this._aAbort?.abort(); this._aPending = null;
     this.ref = null; this.unitRef = null;
   }
 
   // ----------------------------------------------------------------- traces
+  // Two requests: everything stored on the device (spikes, behaviour, stimuli)
+  // comes back at once; LFP, which may have to be streamed, follows on its own.
   ensureTraces({ time, window, lfp, spikeChannels = [], areas, band, goodOnly, playing, duration, width }) {
     if (!this.session) return;
-    const key = JSON.stringify({ lfp, spikeChannels, areas, band, goodOnly });
     const [w0, w1] = window;
     const span = w1 - w0;
-    const b = this.traces;
-    const stale = b && b.partial && Date.now() - b.at > 3000; // spikes still downloading: refresh
-    const fresh = b && !stale && b.key === key && w0 >= b.t0 - 1e-6 && w1 <= b.t1 + 1e-6 && !(playing && w1 > b.t1 - 0.5 * span && b.t1 < duration);
-    if (fresh) return;
-    const pend = this._tPending;
-    if (pend && pend.key === key && w0 >= pend.t0 && w1 <= pend.t1) return;
-    // load 3 windows: more ahead when playing
-    const t0 = Math.max(0, playing ? w0 - 0.25 * span : w0 - span);
-    const t1 = Math.min(duration, playing ? w1 + 2.75 * span : w1 + span);
-    this._tAbort?.abort();
-    const ctrl = new AbortController();
-    this._tAbort = ctrl;
-    this._tPending = { key, t0, t1 };
+    const range = () => [Math.max(0, playing ? w0 - 0.25 * span : w0 - span), Math.min(duration, playing ? w1 + 2.75 * span : w1 + span)];
+    const covers = (b) => b && w0 >= b.t0 - 1e-6 && w1 <= b.t1 + 1e-6 && !(playing && w1 > b.t1 - 0.5 * span && b.t1 < duration);
     const { dataset, id } = this.session;
-    api.traces(dataset, id, { t0, t1, lfp, areas, band, good_only: goodOnly, width: Math.round(width * 3), spike_channels: spikeChannels }, ctrl.signal)
+    this._lfpWanted = JSON.stringify({ lfp, band });
+
+    // ---- fast part
+    const fastKey = JSON.stringify({ spikeChannels, areas, goodOnly });
+    const f = this.fast;
+    const stale = f && f.partial && Date.now() - f.at > 3000; // spikes still downloading: refresh
+    const pend = this._tPending;
+    if (!(f && !stale && f.key === fastKey && covers(f)) && !(pend && pend.key === fastKey && covers(pend))) {
+      const [t0, t1] = range();
+      this._tAbort?.abort();
+      const ctrl = new AbortController();
+      this._tAbort = ctrl;
+      this._tPending = { key: fastKey, t0, t1 };
+      api.traces(dataset, id, { t0, t1, lfp: [], areas, band, good_only: goodOnly, width: Math.round(width * 3), spike_channels: spikeChannels }, ctrl.signal)
+        .then((r) => {
+          if (ctrl.signal.aborted) return;
+          this._tPending = null;
+          this.fast = {
+            key: fastKey, t0: r.t0, t1: r.t1,
+            chSpikes: new Map((r.channel_spikes || []).map((x) => [x.channel_id, {
+              unitIds: x.unit_ids, offsets: Array.isArray(x.offsets) ? x.offsets : Array.from(dec(x.offsets)), times: dec(x.times), loading: !!x.loading,
+            }])),
+            pop: new Map(r.pop.map((x) => [x.area, { t: dec(x.t), y: dec(x.y), n: x.n_units, of: x.of_units, loading: !!x.loading }])),
+            spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete),
+            running: { t: dec(r.running.t), y: dec(r.running.y) },
+            pupil: r.pupil ? { t: dec(r.pupil.t), y: dec(r.pupil.y) } : null,
+            stimulus: { starts: dec(r.stimulus.starts), stops: dec(r.stimulus.stops), names: r.stimulus.names, is_change: r.stimulus.is_change },
+            events: Object.fromEntries(Object.entries(r.events).map(([k, v]) => [k, dec(v)])),
+          };
+          this._emit();
+        })
+        .catch((e) => {
+          if (e.name === "AbortError") return;
+          this._tPending = null;
+          this.onError?.(e);
+        });
+    }
+
+    // ---- LFP
+    if (!lfp.length) { this.lfpBuf = null; this._lAbort?.abort(); this._lPending = null; return; }
+    const lfpKey = this._lfpWanted;
+    const L = this.lfpBuf, lp = this._lPending;
+    if ((L && L.key === lfpKey && covers(L)) || (lp && lp.key === lfpKey && covers(lp))) return;
+    const [t0, t1] = range();
+    this._lAbort?.abort();
+    const ctrl = new AbortController();
+    this._lAbort = ctrl;
+    this._lPending = { key: lfpKey, t0, t1 };
+    this._emit(); // shows "loading LFP"
+    api.traces(dataset, id, { t0, t1, lfp, band, good_only: goodOnly, width: Math.round(width * 3) }, ctrl.signal)
       .then((r) => {
         if (ctrl.signal.aborted) return;
-        this._tPending = null;
-        const buf = {
-          key, t0: r.t0, t1: r.t1,
+        this._lPending = null;
+        this.lfpBuf = {
+          key: lfpKey, t0: r.t0, t1: r.t1, missing: r.missing,
           lfp: new Map(r.lfp.map((x) => [x.channel_id, { t: dec(x.t), y: dec(x.y), source: x.source_channel_id ?? x.channel_id }])),
-          chSpikes: new Map((r.channel_spikes || []).map((x) => [x.channel_id, {
-            unitIds: x.unit_ids, offsets: Array.isArray(x.offsets) ? x.offsets : Array.from(dec(x.offsets)), times: dec(x.times), loading: !!x.loading,
-          }])),
-          pop: new Map(r.pop.map((x) => [x.area, { t: dec(x.t), y: dec(x.y), n: x.n_units, of: x.of_units, loading: !!x.loading }])),
-          spikes: r.spikes || null, at: Date.now(), partial: !!(r.spikes && !r.spikes.complete),
-          running: { t: dec(r.running.t), y: dec(r.running.y) },
-          pupil: r.pupil ? { t: dec(r.pupil.t), y: dec(r.pupil.y) } : null,
-          stimulus: { starts: dec(r.stimulus.starts), stops: dec(r.stimulus.stops), names: r.stimulus.names, is_change: r.stimulus.is_change },
-          events: Object.fromEntries(Object.entries(r.events).map(([k, v]) => [k, dec(v)])),
-          missing: r.missing,
         };
-        this.traces = buf;
-        this.onTraces(buf);
+        this._emit();
       })
       .catch((e) => {
         if (e.name === "AbortError") return;
-        this._tPending = null;
+        this._lPending = null;
+        this._emit();
         this.onError?.(e);
       });
+  }
+
+  _emit() {
+    if (!this.fast) return;
+    const L = this.lfpBuf && this.lfpBuf.key === this._lfpWanted ? this.lfpBuf : null;
+    const buf = {
+      ...this.fast,
+      lfp: L ? L.lfp : new Map(),
+      missing: L ? L.missing : [],
+      lfpLoading: !!this._lPending,
+    };
+    this.traces = buf;
+    this.onTraces(buf);
   }
 
   // --------------------------------------------------------------- activity

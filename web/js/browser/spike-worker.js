@@ -5,6 +5,7 @@
 // Messages: {id, op, args} -> {id, ok, result | error}
 
 const BLOCK = 1 << 20; // spikes per download block
+const S = 128;         // every S-th spike time is kept in memory as a search index
 
 let handle = null;     // FileSystemSyncAccessHandle, or null when using memory
 let memory = null;     // Float32Array fallback when OPFS is unavailable
@@ -28,7 +29,7 @@ const ops = {
   async init({ dir, total, index }) {
     closeAll();
     const nBlocks = Math.ceil(total / BLOCK);
-    state = { dir, total, nBlocks, done: new Uint8Array(nBlocks), index: Float64Array.from(index) };
+    state = { dir, total, nBlocks, done: new Uint8Array(nBlocks), index: Float64Array.from(index), sample: new Float32Array(Math.ceil(total / S)).fill(NaN) };
     try {
       const d = await dirFor(dir);
       const fh = await d.getFileHandle("spikes.f32", { create: true });
@@ -43,6 +44,14 @@ const ops = {
       handle = null;
       memory = new Float32Array(total);
     }
+    // search index for blocks already on the device (one pass over the file)
+    const buf = new Float32Array(BLOCK);
+    for (let k = 0; k < nBlocks; k++) {
+      if (!state.done[k]) continue;
+      const start = k * BLOCK, m = Math.min(BLOCK, total - start);
+      const view = read(start, m, buf.subarray(0, m));
+      sampleBlock(start, view);
+    }
     return { nBlocks, done: countDone(), persistent: !!handle };
   },
 
@@ -51,6 +60,7 @@ const ops = {
     const f32 = data instanceof Float32Array ? data : Float32Array.from(data);
     if (handle) handle.write(f32, { at: start * 4 });
     else memory.set(f32, start);
+    sampleBlock(start, f32);
     state.done[block] = 1;
     if (doneHandle) { doneHandle.write(new Uint8Array([1]), { at: block }); }
     return { done: countDone() };
@@ -180,6 +190,50 @@ const ops = {
     return out;
   },
 
+  // binary files next to the spikes (downloaded LFP blocks)
+  async putBin({ dir, name, data }) {
+    const d = await dirFor(dir);
+    const fh = await d.getFileHandle(name, { create: true });
+    const h = await fh.createSyncAccessHandle();
+    const bytes = new Uint8Array(data instanceof ArrayBuffer ? data : data.buffer);
+    h.truncate(0); h.write(bytes, { at: 0 }); h.flush(); h.close();
+    return bytes.length;
+  },
+
+  async getBin({ dir, name }) {
+    try {
+      const d = await dirFor(dir);
+      const f = await (await d.getFileHandle(name)).getFile();
+      return await f.arrayBuffer();
+    } catch { return null; }
+  },
+
+  // names (and sizes) of files in a folder that start with `prefix`
+  async listFiles({ dir, prefix = "" }) {
+    const out = {};
+    try {
+      const d = await dirFor(dir);
+      for await (const [name, h] of d.entries()) {
+        if (h.kind !== "file" || !name.startsWith(prefix)) continue;
+        let size = 0;
+        try { size = (await h.getFile()).size; } catch { /* locked */ }
+        out[name] = size;
+      }
+    } catch { /* none */ }
+    return out;
+  },
+
+  async removeFiles({ dir, prefix }) {
+    let n = 0;
+    try {
+      const d = await dirFor(dir);
+      const names = [];
+      for await (const [name, h] of d.entries()) if (h.kind === "file" && name.startsWith(prefix)) names.push(name);
+      for (const name of names) { await d.removeEntry(name); n++; }
+    } catch { /* none */ }
+    return n;
+  },
+
   async estimate() {
     try { const e = await navigator.storage.estimate(); return { usage: e.usage, quota: e.quota }; } catch { return null; }
   },
@@ -216,7 +270,28 @@ function valueAt(i) {
   return one[0];
 }
 
+function sampleBlock(start, values) {
+  for (let j = Math.ceil(start / S); j * S < start + values.length; j++) state.sample[j] = values[j * S - start];
+}
+
+// first position in [a, b) with time >= t: search the in-memory index, then read
+// at most S values from the file (instead of ~20 single-value reads)
+const win = new Float32Array(S + 1);
 function lowerBoundStored(a, b, t) {
+  if (b <= a) return a;
+  let lo = Math.ceil(a / S), hi = Math.floor((b - 1) / S) + 1; // sample indices with positions in [a, b)
+  if (lo < hi && state.sample.subarray(lo, hi).some((x) => x !== x)) return lowerBoundSlow(a, b, t);
+  while (lo < hi) { const m = (lo + hi) >> 1; if (state.sample[m] < t) lo = m + 1; else hi = m; }
+  // answer lies between the previous sample and this one
+  const from = Math.max(a, (lo - 1) * S), to = Math.min(b, lo * S + 1);
+  const m = to - from;
+  const view = read(from, m, win.subarray(0, m));
+  let i = 0, j = m;
+  while (i < j) { const k = (i + j) >> 1; if (view[k] < t) i = k + 1; else j = k; }
+  return from + i;
+}
+
+function lowerBoundSlow(a, b, t) {
   let lo = a, hi = b;
   while (lo < hi) { const m = Math.floor((lo + hi) / 2); if (valueAt(m) < t) lo = m + 1; else hi = m; }
   return lo;
@@ -225,7 +300,7 @@ function lowerBoundStored(a, b, t) {
 self.onmessage = async ({ data: { id, op, args } }) => {
   try {
     const result = await ops[op](args || {});
-    const transfer = result && ArrayBuffer.isView(result) ? [result.buffer] : [];
+    const transfer = result instanceof ArrayBuffer ? [result] : result && ArrayBuffer.isView(result) ? [result.buffer] : [];
     self.postMessage({ id, ok: true, result }, transfer);
   } catch (e) {
     self.postMessage({ id, ok: false, error: String(e && e.message || e) });

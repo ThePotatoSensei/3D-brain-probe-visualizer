@@ -5,12 +5,14 @@
 //   DANDI's storage (a few MB) and kept on this device.
 // - Spike times download in the background with several parallel readers
 //   and are stored on this device (Origin Private File System).
-// - LFP is streamed from the probe files, only the seconds being viewed.
+// - LFP is streamed from the probe files in 5-second blocks (kept in memory for
+//   a while), or read from blocks the person downloaded onto this device.
 // - Demo sessions and brain meshes are static files on the website.
 //
 // It implements the same calls as the Python server's API (see ../api.js).
 
 import { ApiError } from "../api.js";
+import { LFP_BLOCK_S, LfpBlocks } from "./lfp-blocks.js";
 import { WorkerRPC } from "./rpc.js";
 import { BrowserSession, demoLfp } from "./session.js";
 
@@ -245,11 +247,29 @@ async function doOpen(ds, sid) {
   await spikes.init();
   const lfpWorkers = new Map();
   const lfpIds = new Map();
+  const probeOf = (pid) => record.probes.find((p) => Number(p.id) === Number(pid));
+  // one reader per probe file for viewing
+  const viewWorker = (pid) => {
+    let w = lfpWorkers.get(Number(pid));
+    if (!w) {
+      w = new WorkerRPC(workerUrl("nwb-worker.js"));
+      lfpWorkers.set(Number(pid), w);
+      w.ready = w.call("open", { key: "lfp", url: probeOf(pid).url });
+    }
+    return w;
+  };
+  const stream = async (pid, t0, t1) => {
+    const w = viewWorker(pid);
+    await w.ready;
+    return w.call("lfp", { key: "lfp", t0, t1 });
+  };
+  const blocks = new LfpBlocks({ dir: dirOf(ds, sid), store, stream });
+  await blocks.init();
   const services = {
     spikes,
     knownLfpIds: (pid) => lfpIds.get(pid) || null,
     lfp: async (pid, t0, t1) => {
-      const probe = record.probes.find((p) => Number(p.id) === Number(pid));
+      const probe = probeOf(pid);
       if (!probe) throw new Error("no LFP file");
       if (probe.demo) {
         const r = demoLfp(record.info.demo, probe.index, t0, t1);
@@ -257,20 +277,13 @@ async function doOpen(ds, sid) {
         lfpIds.set(Number(pid), ids);
         return { ...r, ids };
       }
-      let w = lfpWorkers.get(pid);
-      if (!w) {
-        w = new WorkerRPC(workerUrl("nwb-worker.js"));
-        lfpWorkers.set(pid, w);
-        w.ready = w.call("open", { key: "lfp", url: probe.url });
-      }
-      await w.ready;
-      const r = await w.call("lfp", { key: "lfp", t0, t1 });
+      const r = await blocks.read(Number(pid), t0, t1);
       lfpIds.set(Number(pid), Array.from(r.ids));
       return r;
     },
   };
   const session = new BrowserSession(record, services);
-  current = { key, record, session, spikes, lfpWorkers, downloader: null };
+  current = { key, record, session, spikes, lfpWorkers, blocks, viewWorker, downloader: null };
   startDownloader(); // spike times arrive in the background
   return current;
 }
@@ -378,6 +391,8 @@ export async function debugState() {
 }
 
 // "2.1 GB session file + 6 LFP files (25.3 GB)": the whole recording, not just the session file
+function fmtMin(sec) { return sec >= 90 ? `${(sec / 60).toFixed(sec >= 600 ? 0 : 1)} min` : `${Math.round(sec)} s`; }
+
 function sizeText(s, known) {
   const gb = (b) => `${(b / 1e9).toFixed(1)} GB`;
   if (known?.lfp_bytes != null) return `${gb(s.size)} session file + ${known.n_lfp} LFP files (${gb(known.lfp_bytes)})`;
@@ -444,8 +459,12 @@ export const browserApi = {
         note: done != null && done < 1 ? `${Math.round(done * 100)}% downloaded` : spikeBytes ? "stored on this device" : "starts when the session opens",
         cached: done === 1 || (done == null && !!spikeBytes),
       });
+      const files = stored.files || {};
       for (const p of rec.probes) {
-        out.push({ key: `lfp_${p.id}`, label: `LFP · ${p.name}`, kind: "lfp", probe_id: p.id, est_bytes: null, note: "streamed while you watch", cached: true });
+        let n = 0, bytes = 0;
+        for (const [name, size] of Object.entries(files)) if (name.startsWith(`lfp_${p.id}_b`)) { n++; bytes += size; }
+        const note = n ? `streamed while you watch · ${fmtMin(n * LFP_BLOCK_S)} on this device (${(bytes / 1e6).toFixed(0)} MB)` : "streamed while you watch";
+        out.push({ key: `lfp_${p.id}`, label: `LFP · ${p.name}`, kind: "lfp", probe_id: p.id, est_bytes: null, note, cached: true });
       }
     }
     return { pieces: out };
@@ -462,10 +481,11 @@ export const browserApi = {
   async job(id) {
     const j = jobs.get(id);
     if (!j) throw new ApiError(404, "Unknown job");
-    return { ...j };
+    const { stop, ...rest } = j;
+    return rest;
   },
 
-  async jobs() { return { jobs: [...jobs.values()] }; },
+  async jobs() { return { jobs: [...jobs.values()].map(({ stop, ...rest }) => rest) }; },
 
   async cache() {
     const stored = await storedSessions();
@@ -477,6 +497,21 @@ export const browserApi = {
       entries.push({ key: `${key}/session`, dataset: e.ds, session_id: e.sid, piece: "session", label: `${label} · session info`, bytes: meta, present: true });
       if (e.files["spikes.f32"]) {
         entries.push({ key: `${key}/spikes`, dataset: e.ds, session_id: e.sid, piece: "spikes", label: `${label} · spike times`, bytes: e.files["spikes.f32"] + (e.files["spikes.done"] || 0), present: true });
+      }
+      // downloaded LFP, per probe
+      const lfp = new Map();
+      for (const [name, size] of Object.entries(e.files)) {
+        const m = /^lfp_(-?\d+)_b\d+\.bin$/.exec(name);
+        if (!m) continue;
+        const x = lfp.get(m[1]) || { n: 0, bytes: 0 };
+        x.n++; x.bytes += size; lfp.set(m[1], x);
+      }
+      if (lfp.size) {
+        const rec = await loadRecord(e.ds, e.sid).catch(() => null);
+        for (const [pid, x] of lfp) {
+          const name = rec?.probes?.find((p) => String(p.id) === pid)?.name || `probe ${pid}`;
+          entries.push({ key: `${key}/lfp_${pid}`, dataset: e.ds, session_id: e.sid, piece: `lfp_${pid}`, label: `${label} · LFP ${name} (${fmtMin(x.n * LFP_BLOCK_S)})`, bytes: x.bytes, present: true });
+        }
       }
     }
     const est = await store.call("estimate").catch(() => null);
@@ -490,8 +525,16 @@ export const browserApi = {
   async deleteCache(keys) {
     const removed = [];
     for (const k of keys) {
-      const [ds, sid] = k.split("/");
+      const [ds, sid, piece] = k.split("/");
       const sessionKey = `${ds}/${sid}`;
+      if (piece && piece.startsWith("lfp_")) {
+        // downloaded LFP of one probe: remove just those blocks
+        const pid = Number(piece.slice(4));
+        await store.call("removeFiles", { dir: dirOf(ds, sid), prefix: `lfp_${pid}_b` }).catch(() => null);
+        if (current?.key === sessionKey) current.blocks.forget(pid);
+        removed.push(k);
+        continue;
+      }
       if (current?.key === sessionKey) { current.downloader?.stop(); current.lfpWorkers.forEach((w) => w.terminate()); current = null; }
       // spikes alone or the whole session: in the browser both live in one folder, so remove the folder
       await store.call("remove", { dir: dirOf(ds, sid) }).catch(() => null);
@@ -503,6 +546,65 @@ export const browserApi = {
     }
     return { removed };
   },
+
+  // what can be downloaded for offline LFP: per probe, channels and what is stored already
+  async lfpPlan(ds, sid) {
+    const cur = await openSession(ds, sid);
+    const probes = [];
+    for (const p of cur.record.probes) {
+      if (!p.url) continue;
+      let info = null;
+      try { const w = cur.viewWorker(p.id); await w.ready; info = await w.call("lfpInfo", { key: "lfp" }); } catch (e) { info = { error: e.message }; }
+      probes.push({ id: Number(p.id), name: p.name, nch: info?.nch ?? null, ids: info?.ids ?? [], fs: info?.fs ?? 1250,
+        error: info?.error || null, stored: cur.blocks.storedFor(Number(p.id)) });
+    }
+    return { block_s: LFP_BLOCK_S, probes };
+  },
+
+  // ranges: [[t0, t1], ...] seconds; channels: {probeId: [ids] | null (all)}
+  async downloadLfp(ds, sid, { ranges, channels }) {
+    const cur = await openSession(ds, sid);
+    const ks = new Set();
+    for (const [a, b] of ranges) for (let k = Math.floor(a / LFP_BLOCK_S); k * LFP_BLOCK_S < b; k++) if (k >= 0) ks.add(k);
+    const list = [...ks].sort((a, b) => a - b);
+    const pids = Object.keys(channels).map(Number);
+    const plan = await browserApi.lfpPlan(ds, sid);
+    const job = { stopped: false };
+    const id = startJob({ dataset: ds, session_id: sid, pieces: pids.map((p) => `lfp_${p}`), kind: "lfp", total: list.length * pids.length, done: 0, skipped: 0 },
+      async (progress) => {
+        let done = 0, skipped = 0, bytes = 0;
+        // separate readers, so watching the session is not held up by the download
+        const readers = new Map();
+        const reader = async (pid, t0, t1) => {
+          let w = readers.get(pid);
+          if (!w) { w = new WorkerRPC(workerUrl("nwb-worker.js")); readers.set(pid, w); w.ready = w.call("open", { key: "lfp", url: cur.record.probes.find((p) => Number(p.id) === pid).url }); }
+          await w.ready;
+          return w.call("lfp", { key: "lfp", t0, t1 });
+        };
+        try {
+          // two probes at a time
+          const queue = [...pids];
+          await Promise.all([0, 1].map(async () => {
+            while (queue.length && !job.stopped) {
+              const pid = queue.shift();
+              const keep = channels[pid] ? new Set(channels[pid].map(Number)) : null;
+              const nFull = plan.probes.find((p) => p.id === pid)?.nch || 0;
+              await cur.blocks.download(pid, list, keep, nFull, reader, (size, skip) => {
+                done++; if (skip) skipped++; bytes += size;
+                progress({ done, skipped, bytes });
+              }, () => job.stopped);
+            }
+          }));
+        } finally {
+          readers.forEach((w) => w.terminate());
+        }
+        if (job.stopped) progress({ step: "stopped" });
+      });
+    jobs.get(id).stop = () => { job.stopped = true; };
+    return { job_id: id };
+  },
+
+  async cancelJob(id) { jobs.get(id)?.stop?.(); return { ok: true }; },
 
   async meta(ds, sid) { return (await openSession(ds, sid)).session.meta(); },
   async overview(ds, sid) { return (await openSession(ds, sid)).session.overview(); },

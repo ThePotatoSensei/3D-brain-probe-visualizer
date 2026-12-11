@@ -1,7 +1,8 @@
 // Sidebar tabs: Sessions (browse, download, open), Cache (sizes, delete one or
 // many), Channels (selection for the 3D view and the traces), Bookmarks.
 
-import { api } from "./api.js";
+import { api, supports } from "./api.js";
+import { lfpDownloadCard } from "./lfp-download.js";
 import { downloadState, fetchPiece } from "./downloads.js";
 import { DEFAULT_SELECTION, describeSelection, selectedChannels, store } from "./store.js";
 import { $, $$, fmtBytes, fmtNum, fmtTime, h, toast } from "./util.js";
@@ -143,6 +144,31 @@ export class Sidebar {
         ? [h("button", { class: "btn small", onclick: () => this._get(dsKey, sid, missingLfp.map((p) => p.key)) }, `Download LFP for all ${missingLfp.length} probes`)]
         : []));
     el.replaceChildren(card);
+    this._appendLfpCard(el, dsKey, sid);
+  }
+
+  // choose which LFP (probes, time, channels) to keep on this device; website only
+  async _appendLfpCard(el, dsKey, sid) {
+    const open = store.get("session");
+    const key = `${dsKey}/${sid}`;
+    if (dsKey === "demo" || !(await supports("downloadLfp")) || !el.isConnected) return;
+    if (!open || `${open.dataset}/${open.id}` !== key) {
+      if (!el.querySelector(".lfp-note")) el.append(h("p", { class: "muted small lfp-note" }, "Open this session to choose which LFP to keep on this device."));
+      return;
+    }
+    if (this._lfpCard?.key !== key) {
+      this._lfpCard = {
+        key,
+        el: lfpDownloadCard({
+          ds: dsKey, sid, meta: open.meta,
+          time: () => store.get("time"),
+          isOutside: (i) => this.isOutside(i),
+          traceChannels: () => selectedChannels(store.get("selTraces"), open.meta),
+          onDone: () => this._loadPieces({ quiet: true }),
+        }),
+      };
+    }
+    if (el.isConnected && !el.contains(this._lfpCard.el)) el.append(this._lfpCard.el);
   }
 
   _get(dsKey, sid, keys) {

@@ -85,6 +85,35 @@ function lowerBound(ds, a, b, t) {
   return lo;
 }
 
+// Index of the first timestamp >= t in a nearly uniform time series. Guesses the
+// position from the sampling rate and reads a small window around it, so a jump
+// costs one or two small reads instead of ~24 scattered ones (each can be a
+// separate request to the archive).
+function seekTime(L, t) {
+  const n = L.n;
+  if (!L.t0s) { L.t0s = num(L.ts.slice([[0, 1]])[0]); L.t1s = num(L.ts.slice([[n - 1, n]])[0]); }
+  if (t <= L.t0s) return 0;
+  if (t > L.t1s) return n;
+  let guess = Math.round(((t - L.t0s) / (L.t1s - L.t0s)) * (n - 1));
+  const W = 2048;
+  for (let iter = 0; iter < 6; iter++) {
+    const a = Math.max(0, guess - W), b = Math.min(n, guess + W);
+    const win = toF64(L.ts.slice([[a, b]]));
+    if (win[0] < t && win[win.length - 1] >= t) {
+      let lo = 0, hi = win.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (win[m] < t) lo = m + 1; else hi = m; }
+      return a + lo;
+    }
+    if (a === 0 && win[0] >= t) return 0;
+    if (b === n && win[win.length - 1] < t) return n;
+    // outside the window: re-guess from the local rate
+    const rate = (win.length - 1) / Math.max(1e-9, win[win.length - 1] - win[0]);
+    guess = win[0] >= t ? a - Math.ceil((win[0] - t) * rate) : b + Math.ceil((t - win[win.length - 1]) * rate);
+    guess = Math.max(0, Math.min(n - 1, guess));
+  }
+  return lowerBound(L.ts, 0, n, t);
+}
+
 function findSeries(group, depth = 0, test = () => true) {
   if (!isGroup(group) || depth > 3) return null;
   const keys = group.keys();
@@ -257,8 +286,8 @@ function readLfp(key, t0, t1) {
   const L = lfpInfo(key);
   let i0, i1;
   if (L.ts) {
-    i0 = lowerBound(L.ts, 0, L.n, t0);
-    i1 = lowerBound(L.ts, i0, L.n, t1);
+    i0 = seekTime(L, t0);
+    i1 = Math.max(i0, seekTime(L, t1));
   } else {
     i0 = Math.max(0, Math.floor((t0 - L.start) * L.rate));
     i1 = Math.min(L.n, Math.ceil((t1 - L.start) * L.rate));
@@ -269,10 +298,13 @@ function readLfp(key, t0, t1) {
   if (len) {
     if (L.ts) t.set(toF64(L.ts.slice([[i0, i1]])));
     else for (let i = 0; i < len; i++) t[i] = L.start + (i0 + i) / L.rate;
-    const block = L.data.slice([[i0, i1], []]);
+    const raw = L.data.slice([[i0, i1], []]);
+    const block = ArrayBuffer.isView(raw) && !(raw instanceof BigInt64Array) ? raw : Float64Array.from(raw, num);
     // time-major in the file -> channel-major for the page
+    const nch = L.nch, conv = L.conv;
     for (let i = 0; i < len; i++) {
-      for (let c = 0; c < L.nch; c++) data[c * len + i] = num(block[i * L.nch + c]) * L.conv;
+      const row = i * nch;
+      for (let c = 0; c < nch; c++) data[c * len + i] = block[row + c] * conv;
     }
   }
   return { t, data, nch: L.nch, ids: Float64Array.from(L.ids), fs: L.rateGuess };
