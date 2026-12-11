@@ -210,7 +210,7 @@ export function detectRipples(t, x, fs, { stats, speedAt = null, runMax = Infini
       if (j > a && (wide[j - 1] < 0) !== (wide[j] < 0)) zc++;
     }
     if (sumR < 2 * sumF) { out.rejected.broadband++; continue; }
-    if (speedAt && speedAt(t[pk]) > runMax) { out.rejected.running++; continue; }
+    if (speedAt && Math.abs(speedAt(t[pk])) > runMax) { out.rejected.running++; continue; }
     const prev = out.events[out.events.length - 1];
     if (prev && t[a] - prev.stop < 0.015) { prev.stop = t[b]; continue; }
     out.events.push({ start: t[a], stop: t[b], peak: t[pk], freq: Math.round(zc / 2 / dur), sd: +((env[pk] - stats.median) / stats.sd).toFixed(1) });

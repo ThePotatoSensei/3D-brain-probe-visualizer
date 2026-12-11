@@ -29,7 +29,7 @@ const timeline = new Timeline($("#timeline"), {
   onBookmarkClick: (b) => seek(b.t, { pause: true }),
 });
 const loader = new DataLoader({
-  onTraces: (buf) => { traces.setBuffer(buf); updateTraceRows(); autoFetchLfp(buf.missing); updateBehaviour(); },
+  onTraces: (buf) => { traces.runningRange = store.get("session")?.meta.running_range || null; traces.setBuffer(buf); updateTraceRows(); autoFetchLfp(buf.missing); updateBehaviour(); },
   onActivity: (act) => { brain.setActivity(act); renderLegend(); autoFetchLfp(act.missing); maybeRefreshOverview(act.spikes); },
   onError: (e) => { noteError(`data: ${e.message}`); toast(`Loading data failed: ${e.message}`, "error"); },
 });
@@ -988,7 +988,7 @@ function updateBehaviour() {
   const was = $("#behav-panel").hidden;
   $("#behav-panel").hidden = !show;
   if (show && was) placeBehav();
-  if (show) behavView.draw(store.get("time"), loader.traces, s.meta.pupil_range, st.runThreshold);
+  if (show) behavView.draw(store.get("time"), loader.traces, s.meta.pupil_range, st.runThreshold, s.meta.running_range);
 }
 $("#btn-behav").addEventListener("click", () => {
   if (!store.get("settings").showBehaviour) track("behaviour-window", "Turned on the behaviour window");

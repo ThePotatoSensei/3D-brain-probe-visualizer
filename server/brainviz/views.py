@@ -101,6 +101,7 @@ class SessionView:
             "unit_areas": unit_areas,
             "has_pupil": s.pupil() is not None,
             "pupil_range": self._pupil_range(),
+            "running_range": self._running_range(),
             "events": {k: int(len(v)) for k, v in s.events.items()},
             "epochs": s.stimulus.epochs,
         })
@@ -138,6 +139,14 @@ class SessionView:
             except Exception:  # noqa: BLE001 - no baseline means no ripples, not an error
                 cache[cid] = None
         return cache[cid]
+
+    def _running_range(self):
+        _, v = self.s.running()
+        v = np.asarray(v, float)
+        v = v[np.isfinite(v)]
+        if not len(v):
+            return None
+        return [float(min(0.0, np.percentile(v, 0.5))), float(max(1.0, np.percentile(v, 99.9)))]
 
     def _pupil_range(self):
         pu = self.s.pupil()

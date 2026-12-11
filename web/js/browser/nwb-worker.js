@@ -152,11 +152,28 @@ function findSeries(group, depth = 0, test = () => true) {
   return null;
 }
 
+// Samples per second of a series. Some files store the sampling period (seconds per
+// sample) in the "rate" field (e.g. Steinmetz 2019: 2500 Hz saved as 0.0004): if the
+// rate would make the recording last longer than three days, it is a period.
+function seriesRate(g, n) {
+  const st = g.get("starting_time");
+  let rate = num(st?.attrs?.rate?.value ?? 1);
+  if (!(rate > 0)) rate = 1;
+  if (n / rate > 3 * 86400 && n * rate < 3 * 86400) rate = 1 / rate;
+  return rate;
+}
+
 function seriesTimes(g, n) {
-  if (g.keys().includes("timestamps")) return toF64(values(g.get("timestamps")));
+  if (g.keys().includes("timestamps")) {
+    const ts = g.get("timestamps");
+    const v = toF64(values(ts));
+    // [index, time] pairs: keep the times
+    if (ts.shape?.length === 2 && ts.shape[1] === 2) return Float64Array.from({ length: v.length / 2 }, (_, i) => v[2 * i + 1]);
+    return v;
+  }
   const st = g.get("starting_time");
   const start = num(values(st)[0]);
-  const rate = num(st.attrs?.rate?.value ?? 1);
+  const rate = seriesRate(g, n);
   const t = new Float64Array(n);
   for (let i = 0; i < n; i++) t[i] = start + i / rate;
   return t;
@@ -217,11 +234,15 @@ function wheelSpeed(f) {
   const g = findSeries(get(f, "acquisition"), 0, (s) => /wheel/i.test(nameOf(s)) && s.keys().includes("data"))
     || findSeries(get(f, "processing"), 0, (s) => /wheel/i.test(nameOf(s)) && /pos/i.test(nameOf(s)) && s.keys().includes("data"));
   if (!g) return null;
-  const pos = toF64(values(g.get("data")));
+  const dataDs = g.get("data");
+  const pos = toF64(values(dataDs));
   if (pos.length < 10) return null;
   const t = seriesTimes(g, pos.length);
-  const unit = String(g.get("data").attrs?.unit?.value ?? "mm").toLowerCase();
-  const toCm = unit.startsWith("mm") ? 0.1 : unit.startsWith("cm") ? 1 : unit.startsWith("m") ? 100 : 0.1;
+  if (t.length !== pos.length || !(t[t.length - 1] - t[0] < 3 * 86400)) return null; // times make no sense: no speed
+  const unit = String(dataDs.attrs?.unit?.value ?? "mm").toLowerCase();
+  // raw values times "conversion" give the unit (Steinmetz: encoder ticks x 0.135 = mm)
+  const conv = num(dataDs.attrs?.conversion?.value ?? 1) || 1;
+  const toCm = conv * (unit.startsWith("mm") ? 0.1 : unit.startsWith("cm") ? 1 : unit.startsWith("m") ? 100 : 0.1);
   // speed at 20 Hz from position changes over 0.1 s
   const out = { t: [], v: [] };
   let j = 0;
@@ -230,7 +251,7 @@ function wheelSpeed(f) {
     let k = j;
     while (k < t.length - 1 && t[k] < tt + 0.05) k++;
     const dt = t[k] - t[j];
-    out.t.push(tt); out.v.push(dt > 0 ? Math.abs(pos[k] - pos[j]) * toCm / dt : 0);
+    out.t.push(tt); out.v.push(dt > 0 ? (pos[k] - pos[j]) * toCm / dt : 0);
   }
   return { t: Float64Array.from(out.t), v: Float64Array.from(out.v) };
 }
@@ -610,7 +631,7 @@ function lfpInfo(key) {
   if (!ts) {
     const st = g.get("starting_time");
     start = num(values(st)[0]);
-    rate = num(st.attrs?.rate?.value ?? 1250);
+    rate = st?.attrs?.rate ? seriesRate(g, n) : 1250;
   }
   const conv = num(data.attrs?.conversion?.value ?? 1) || 1;
   let rateGuess = rate;

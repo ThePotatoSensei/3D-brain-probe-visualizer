@@ -194,7 +194,7 @@ def detect_ripples(t, x, fs, stats, speed_at=None, run_max=np.inf, peak_sd=5.0, 
             rej["broadband"] += 1
             continue
         pk = a + int(np.argmax(env[a: b + 1]))
-        if speed_at is not None and speed_at(t[pk]) > run_max:
+        if speed_at is not None and abs(speed_at(t[pk])) > run_max:
             rej["running"] += 1
             continue
         if out and t[a] - out[-1]["stop"] < 0.015:

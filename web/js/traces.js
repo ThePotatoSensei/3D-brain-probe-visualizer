@@ -212,7 +212,11 @@ export class TracePanel {
     }
     if (!Number.isFinite(lo)) return [0, 1];
     if (spec.kind === "pop" || spec.kind === "running") lo = Math.min(lo, 0);
-    if (spec.kind === "running") hi = Math.max(hi, this.settings.runThreshold * 1.3);
+    if (spec.kind === "running") {
+      // keep the whole session's range in view, so fast or backward running is never cut off
+      hi = Math.max(hi, this.settings.runThreshold * 1.3, this.runningRange?.[1] ?? -Infinity);
+      lo = Math.min(lo, this.runningRange?.[0] ?? 0);
+    }
     if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
     const pad = (hi - lo) * 0.06;
     const r = room([lo - pad, hi + pad]);

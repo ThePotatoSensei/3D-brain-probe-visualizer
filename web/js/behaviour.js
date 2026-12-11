@@ -33,7 +33,7 @@ export class BehaviourView {
   }
 
   // buf: the loader's trace buffer; range: [small, large] pupil of the session; runMax: running threshold
-  draw(t, buf, range, runMax) {
+  draw(t, buf, range, runMax, runRange = null) {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = "#0b0e14"; ctx.fillRect(0, 0, W, H);
@@ -61,15 +61,25 @@ export class BehaviourView {
     ctx.strokeStyle = "#8693a6"; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, 2 * Math.PI); ctx.stroke();
 
-    // running speed bar
-    const bx = 110, by = 18, bw = 12, bh = 72, vmax = Math.max(20, (runMax || 5) * 6);
+    // running speed bar: forward up, backward down from the zero line, scaled to the
+    // session's range (a small triangle when a value goes past the end)
+    const bx = 110, by = 14, bw = 12, bh = 80;
+    const top = Math.max(20, runMax * 3, runRange?.[1] ?? 0), bottom = Math.min(0, runRange?.[0] ?? 0);
+    const span = top - bottom, yOf = (v) => by + bh * (top - Math.min(top, Math.max(bottom, v))) / span;
+    const y0 = yOf(0);
     ctx.fillStyle = "#1e2838"; ctx.fillRect(bx, by, bw, bh);
     if (Number.isFinite(speed)) {
-      const f = Math.min(1, Math.max(0, speed / vmax));
-      ctx.fillStyle = speed > (runMax || 5) ? "#b38bfa" : "#5d6b80";
-      ctx.fillRect(bx, by + bh * (1 - f), bw, bh * f);
+      const ys = yOf(speed);
+      ctx.fillStyle = speed < 0 ? "#f78c6b" : speed > runMax ? "#b38bfa" : "#5d6b80";
+      ctx.fillRect(bx, Math.min(ys, y0), bw, Math.max(1, Math.abs(ys - y0)));
+      if (speed > top || speed < bottom) {
+        ctx.fillStyle = "#ffffff";
+        const yy = speed > top ? by - 1 : by + bh + 1, dir = speed > top ? -1 : 1;
+        ctx.beginPath(); ctx.moveTo(bx + bw / 2, yy + 4 * dir); ctx.lineTo(bx - 1, yy); ctx.lineTo(bx + bw + 1, yy); ctx.fill();
+      }
     }
-    const ty = by + bh * (1 - Math.min(1, (runMax || 5) / vmax));
+    ctx.fillStyle = "#8693a6"; ctx.fillRect(bx - 3, y0, bw + 6, 1); // zero
+    const ty = yOf(runMax || 5);
     ctx.strokeStyle = "#ff6b6b"; ctx.setLineDash([2, 2]); ctx.beginPath(); ctx.moveTo(bx - 3, ty); ctx.lineTo(bx + bw + 3, ty); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = "#8693a6"; ctx.font = "9px system-ui"; ctx.textAlign = "center";
     ctx.fillText("run", bx + bw / 2, by + bh + 11);
