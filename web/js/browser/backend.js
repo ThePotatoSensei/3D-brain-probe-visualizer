@@ -774,45 +774,84 @@ export const browserApi = {
     const job = { stopped: false };
     const id = startJob({ dataset: ds, session_id: sid, pieces: pids.map((p) => `lfp_${p}`), kind: "lfp", total: list.length * pids.length, done: 0, skipped: 0 },
       async (progress) => {
-        let done = 0, skipped = 0, bytes = 0;
-        // separate readers, so watching the session is not held up by the download
-        const readers = new Map();
-        const reader = async (pid, t0, t1) => {
-          let w = readers.get(pid);
-          if (!w) {
+        let done = 0, skipped = 0, bytes = 0, failed = 0;
+        const began = performance.now();
+        let fetched = 0;
+        // Four readers side by side, each its own worker (so watching the session is not
+        // held up). The work is cut into 1-minute pieces, probe by probe, so even one
+        // probe is read by all four. A reader that fails or hangs is replaced and the
+        // piece tried again (4 times); pieces that still fail are left for a later try.
+        const SLOTS = 4, PIECE = 12; // 12 blocks of 5 s
+        const tasks = [];
+        for (const pid of pids) for (let i = 0; i < list.length; i += PIECE) tasks.push({ pid, ks: list.slice(i, i + PIECE) });
+        const slots = Array.from({ length: SLOTS }, () => ({ pid: null, w: null }));
+        const readerFor = (slot) => async (pid, t0, t1) => {
+          if (slot.pid !== pid || !slot.w) {
+            slot.w?.terminate();
             const pr = cur.record.probes.find((p) => Number(p.id) === pid);
-            w = new WorkerRPC(workerUrl("nwb-worker.js")); readers.set(pid, w);
-            w.ready = w.call("open", { key: "lfp", url: pr.url, series: pr.series || null });
+            slot.w = new WorkerRPC(workerUrl("nwb-worker.js")); slot.pid = pid;
+            const timeoutMs = Number(new URLSearchParams(self.location?.search || "").get("xhrTimeout")) || 0; // tests only
+            slot.w.ready = slot.w.call("open", { key: "lfp", url: pr.url, series: pr.series || null, ahead: 8, timeoutMs });
           }
-          await w.ready;
-          return w.call("lfp", { key: "lfp", t0, t1 });
+          const w = slot.w;
+          // each request inside has its own time limit; this catches a worker that stopped altogether
+          let timer;
+          const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error("no answer for 5 minutes")), 300000); });
+          try {
+            await Promise.race([w.ready, limit]);
+            return await Promise.race([w.call("lfp", { key: "lfp", t0, t1 }), limit]);
+          } catch (e) {
+            w.terminate(); if (slot.w === w) slot.w = null; // a fresh worker next time
+            throw e;
+          } finally { clearTimeout(timer); }
         };
+        const onBlock = (size, skip) => {
+          done++; if (skip) skipped++; bytes += size;
+          if (!skip) {
+            fetched++;
+            const secs = (performance.now() - began) / 1000;
+            // seconds of LFP per second of waiting, per reader
+            if (secs > 2) cur.lfpSpeed = { lfpPerSecond: (fetched * LFP_BLOCK_S) / secs / SLOTS, measuredAt: Date.now(), probe: "download" };
+          }
+          progress({ done, skipped, bytes, failed, speed: cur.lfpSpeed?.lfpPerSecond ?? null });
+        };
+        let lastError = null;
         try {
-          // two probes at a time
-          const queue = [...pids];
-          await Promise.all([0, 1].map(async () => {
-            while (queue.length && !job.stopped) {
-              const pid = queue.shift();
-              const keep = channels[pid] ? new Set(channels[pid].map(Number)) : null;
-              const nFull = plan.probes.find((p) => p.id === pid)?.nch || 0;
-              const began = performance.now();
-              let fetched = 0;
-              await cur.blocks.download(pid, list, keep, nFull, reader, (size, skip) => {
-                done++; if (skip) skipped++; bytes += size;
-                if (!skip) {
-                  // seconds of LFP per second of waiting, for one reader (two run side by side)
-                  fetched++;
-                  const secs = (performance.now() - began) / 1000;
-                  if (secs > 2) cur.lfpSpeed = { lfpPerSecond: (fetched * LFP_BLOCK_S) / secs, measuredAt: Date.now(), probe: "download" };
+          await Promise.all(slots.map(async (slot) => {
+            const read = readerFor(slot);
+            while (tasks.length && !job.stopped) {
+              // stay on the same probe when possible (opening a file costs a few requests)
+              const k = Math.max(0, tasks.findIndex((t) => t.pid === slot.pid));
+              const task = tasks.splice(k, 1)[0];
+              const keep = channels[task.pid] ? new Set(channels[task.pid].map(Number)) : null;
+              const nFull = plan.probes.find((p) => p.id === task.pid)?.nch || 0;
+              let ks = task.ks;
+              for (let attempt = 1; ; attempt++) {
+                const counted = new Set();
+                try {
+                  await cur.blocks.download(task.pid, ks, keep, nFull, read, (size, skip, k2) => { if (k2 != null) counted.add(k2); onBlock(size, skip); }, () => job.stopped);
+                  break;
+                } catch (e) {
+                  lastError = e;
+                  if (job.stopped) break;
+                  // blocks already stored are kept; try the rest again
+                  ks = ks.filter((x) => !counted.has(x));
+                  if (attempt >= 4) {
+                    failed += ks.length; done += ks.length;
+                    progress({ done, failed });
+                    break;
+                  }
+                  progress({ note: `a read failed (${e.message}); trying again` });
+                  await new Promise((r) => setTimeout(r, 1500 * attempt));
                 }
-                progress({ done, skipped, bytes, speed: cur.lfpSpeed?.lfpPerSecond ?? null });
-              }, () => job.stopped);
+              }
             }
           }));
         } finally {
-          readers.forEach((w) => w.terminate());
+          slots.forEach((s) => s.w?.terminate());
         }
         if (job.stopped) progress({ step: "stopped" });
+        else if (failed) throw new Error(`${failed * LFP_BLOCK_S} s of LFP could not be read (${lastError?.message || "network"}); everything else is stored. Press Download again to retry the rest`);
       });
     jobs.get(id).stop = () => { job.stopped = true; };
     return { job_id: id };

@@ -183,7 +183,7 @@ export class LfpBlocks {
           const old = decodeBlock(buf);
           const oldIds = new Set(Array.from(old.ids, Number));
           const enough = keep ? [...keep].every((id) => oldIds.has(id)) : old.nch >= nFull;
-          if (enough) { onBlock(0, true); continue; }
+          if (enough) { onBlock(0, true, k); continue; }
           if (keep) want = new Set([...keep, ...oldIds]);
         }
       }
@@ -200,13 +200,13 @@ export class LfpBlocks {
       for (const { k, want } of run) {
         const part = full.t.length ? assemble([full], k * LFP_BLOCK_S, (k + 1) * LFP_BLOCK_S) : full;
         // nothing recorded in this block (before/after the LFP file, or a gap): store nothing
-        if (!part.t.length) { onBlock(0, true); continue; }
+        if (!part.t.length) { onBlock(0, true, k); continue; }
         const buf = encodeBlock(part, want);
         const size = buf.byteLength;
         await this.store.call("putBin", { dir: this.dir, name: blockName(pid, k), data: buf }, [buf]);
         have.set(k, size);
         this._drop(`${pid}:${k}`); // re-read the stored copy next time
-        onBlock(size, false);
+        onBlock(size, false, k);
       }
       i = j;
     }

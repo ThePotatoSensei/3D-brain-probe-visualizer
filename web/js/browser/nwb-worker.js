@@ -17,6 +17,15 @@ XMLHttpRequest.prototype.getResponseHeader = function (name) {
   if (v == null && String(name).toLowerCase() === "accept-ranges") return "bytes";
   return v;
 };
+// A request that never answers would freeze this worker for good: give each one
+// a time limit (allowed for synchronous requests in workers), so the read fails
+// and the page can retry with a fresh worker.
+let REQUEST_TIMEOUT_MS = 90000; // tests set a shorter one (open {timeoutMs})
+const origOpen = XMLHttpRequest.prototype.open;
+XMLHttpRequest.prototype.open = function (method, url, async = true, ...rest) {
+  origOpen.call(this, method, url, async, ...rest);
+  try { this.timeout = REQUEST_TIMEOUT_MS; } catch { /* not allowed here */ }
+};
 let bytesRead = 0;
 const origSend = XMLHttpRequest.prototype.send;
 XMLHttpRequest.prototype.send = function (...a) {
@@ -30,7 +39,51 @@ const files = new Map(); // key -> h5wasm.File
 const names = new Map(); // key -> file name under /remote
 let counter = 0;
 
-async function openFile(key, url) {
+// try a request that failed or ran out of time again (3 tries), instead of failing the read
+function retried(fn) {
+  for (let i = 1; ; i++) {
+    try { return fn(); } catch (e) { console.warn(`[nwb-worker] try ${i} failed: ${e.message}`); if (i >= 3) throw e; }
+  }
+}
+
+// Every piece of the file is fetched with retries. When downloading long stretches
+// (ahead > 1) the file is read front to back: fetch 8 MB per request instead of
+// 1 MB, so far fewer round trips are spent waiting.
+function prepareLazy(name, url, ahead) {
+  const lazy = FS.lookupPath(`/remote/${name}`).node.contents;
+  if (!lazy || typeof retried(() => lazy.length) !== "number" || !lazy.chunkSize) return; // reads the size (one HEAD request)
+  const size = lazy.chunkSize, length = lazy.length, base = lazy.getter;
+  if (size >= length) return;
+  const g = (n) => retried(() => base(n));
+  const pieces = Math.max(1, ahead);
+  lazy.getter = (n) => {
+    if (pieces > 1 && lazy.chunks[n] === undefined) {
+      let last = n;
+      while (last + 1 < n + pieces && (last + 1) * size < length && lazy.chunks[last + 1] === undefined) last++;
+      if (last > n) {
+        const from = n * size, to = Math.min((last + 1) * size, length) - 1;
+        let xhr = null;
+        try {
+          xhr = retried(() => {
+            const x = new XMLHttpRequest();
+            x.open("GET", url, false);
+            x.setRequestHeader("Range", `bytes=${from}-${to}`);
+            x.responseType = "arraybuffer";
+            x.send(null);
+            return x;
+          });
+        } catch { xhr = null; } // the 1 MB request below gets its own tries
+        if (xhr && xhr.status >= 200 && xhr.status < 300 && xhr.response && xhr.response.byteLength === to - from + 1) {
+          const all = new Uint8Array(xhr.response);
+          for (let k = n; k <= last; k++) lazy.chunks[k] = all.subarray((k - n) * size, Math.min((k - n + 1) * size, all.length));
+        }
+      }
+    }
+    return g(n);
+  };
+}
+
+async function openFile(key, url, { ahead = 0 } = {}) {
   if (files.has(key)) return files.get(key);
   if (!FS) {
     FS = (await h5wasm.ready).FS;
@@ -39,6 +92,7 @@ async function openFile(key, url) {
   const name = `f${counter++}.nwb`;
   if (url.startsWith("blob:") || url.startsWith("data:")) throw new Error("unsupported url");
   FS.createLazyFile("/remote", name, url, true, false);
+  prepareLazy(name, url, ahead);
   const f = new h5wasm.File(`/remote/${name}`, "r");
   files.set(key, f);
   names.set(key, name);
@@ -844,8 +898,9 @@ function readLfp(key, t0, t1) {
 
 // ------------------------------------------------------------------ ops
 const ops = {
-  async open({ key, url, series = null }) {
-    await openFile(key, url);
+  async open({ key, url, series = null, ahead = 0, timeoutMs = 0 }) {
+    if (timeoutMs > 0) REQUEST_TIMEOUT_MS = timeoutMs;
+    await openFile(key, url, { ahead });
     if (series) { lfpPaths.set(key, series); lfpCache.delete(key); }
     return { ok: true };
   },

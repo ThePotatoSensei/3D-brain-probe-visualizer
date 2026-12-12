@@ -8,16 +8,32 @@ import { fmtBytes, h, toast } from "./util.js";
 
 function fmtDur(sec) {
   if (sec < 90) return `${Math.round(sec)} s`;
+  if (sec < 600) {
+    const m = Math.floor(Math.round(sec) / 60), s = Math.round(sec) % 60;
+    return s ? `${m} min ${s} s` : `${m} min`;
+  }
   const m = Math.round(sec / 60);
   return m < 120 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
 const BYTES_PER_SAMPLE = 4; // float32 per channel per sample (+ 8 bytes of time, shared)
 
-function parseTime(text) {
-  const parts = String(text).trim().replace(",", ".").split(":").map(Number);
-  if (!String(text).trim() || parts.some((x) => !Number.isFinite(x))) return null;
+const UNITS = { s: 1, min: 60, h: 3600 };
+
+// "90" in the chosen unit, or a clock time "12:30" (min:s) / "1:02:30" (h:min:s), in seconds
+function parseTime(text, unit = "min") {
+  const t = String(text).trim().replace(",", ".");
+  if (!t) return null;
+  const parts = t.split(":").map(Number);
+  if (parts.some((x) => !Number.isFinite(x) || x < 0)) return null;
+  if (parts.length === 1) return parts[0] * (UNITS[unit] || 60);
   return parts.reduce((acc, x) => acc * 60 + x, 0);
+}
+
+function clock(sec) {
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
 }
 
 function mergeRanges(rs) {
@@ -46,7 +62,7 @@ export function lfpDownloadCard(ctx) {
 
   // ----- choices
   const state = {
-    probes: new Set(), when: "around", minutes: 5, epochs: new Set(), from: "", to: "", channels: "brain",
+    probes: new Set(), when: "around", around: 5, aroundUnit: "min", epochs: new Set(), from: "", to: "", unit: "min", channels: "brain",
   };
   const epochNames = [];
   const epochTotal = new Map();
@@ -57,10 +73,13 @@ export function lfpDownloadCard(ctx) {
 
   function ranges() {
     const t = ctx.time();
-    if (state.when === "around") return [[Math.max(0, t - state.minutes * 60), Math.min(D, t + state.minutes * 60)]];
+    if (state.when === "around") {
+      const r = state.around * UNITS[state.aroundUnit];
+      return [[Math.max(0, t - r), Math.min(D, t + r)]];
+    }
     if (state.when === "all") return [[0, D]];
     if (state.when === "epochs") return mergeRanges(meta.epochs.filter((e) => state.epochs.has(e.name)).map((e) => [e.start, e.stop]));
-    const a = parseTime(state.from), b = parseTime(state.to);
+    const a = parseTime(state.from, state.unit), b = parseTime(state.to, state.unit);
     return a != null && b != null && b > a ? [[Math.max(0, a), Math.min(D, b)]] : [];
   }
 
@@ -108,7 +127,7 @@ export function lfpDownloadCard(ctx) {
       bytes += missing * B * p.fs * (nch * BYTES_PER_SAMPLE + 8);
     }
     const speed = plan.speed?.lfpPerSecond;
-    const wait = speed ? fetchSecs / speed / Math.max(1, Math.min(2, n)) : null; // two probes at a time
+    const wait = speed ? fetchSecs / speed / Math.max(1, Math.min(4, Math.ceil(fetchSecs / 60))) : null; // four readers, 1-minute pieces
     return { secs, bytes, fetchSecs, storedSecs, wait, n, speed };
   }
 
@@ -159,10 +178,13 @@ export function lfpDownloadCard(ctx) {
     if (job) {
       const frac = job.total ? job.done / job.total : 0;
       rows.push(
-        h("div", {}, job.status === "running" ? `Downloading… ${Math.round(frac * 100)}% · ${fmtBytes(job.bytes || 0)}${timeLeft(frac)}` : job.status === "done" ? `Done · ${fmtBytes(job.bytes || 0)} stored${job.skipped ? ` (${job.skipped} parts were already here)` : ""}` : `Stopped${job.error ? `: ${job.error}` : ""}`),
+        h("div", {}, job.status === "running" ? `Downloading… ${Math.round(frac * 100)}% · ${fmtBytes(job.bytes || 0)}${timeLeft(frac)}${job.note ? ` · ${job.note}` : ""}` : job.status === "done" ? `Done · ${fmtBytes(job.bytes || 0)} stored${job.skipped ? ` (${job.skipped} parts were already here)` : ""}` : `Stopped${job.error ? `: ${job.error}` : ""}`),
         h("div", { class: "progress" }, h("div", { style: { width: `${Math.round(frac * 100)}%` } })));
       if (job.status === "running") rows.push(h("button", { class: "btn small", onclick: async () => { await api.cancelJob(job.id); } }, "Stop"));
-      else rows.push(h("button", { class: "btn small", onclick: () => { job = null; render(); } }, "Download more"));
+      else {
+        if (job.status === "error") rows.push(h("button", { class: "btn small primary", onclick: () => { job = null; start(); } }, "Try the missing part again"));
+        rows.push(h("button", { class: "btn small", onclick: () => { job = null; render(); } }, "Download more"));
+      }
       el.replaceChildren(...rows);
       return;
     }
@@ -178,8 +200,14 @@ export function lfpDownloadCard(ctx) {
     rows.push(h("div", { class: "section-title" }, "Probes"), probeBox);
 
     // time
-    const mins = h("input", { type: "number", min: 1, max: 600, value: state.minutes, style: { width: "64px" } });
-    mins.addEventListener("input", () => { state.minutes = Math.max(1, +mins.value || 1); updateEstimate(); });
+    const unitSelect = (key, onChange) => {
+      const sel = h("select", { class: "unit", "aria-label": "Unit" },
+        ...[["s", "seconds"], ["min", "minutes"], ["h", "hours"]].map(([v, label]) => h("option", { value: v, selected: state[key] === v }, label)));
+      sel.addEventListener("change", () => { state[key] = sel.value; onChange(); });
+      return sel;
+    };
+    const mins = h("input", { type: "number", min: 0.1, step: "any", value: state.around, style: { width: "64px" } });
+    mins.addEventListener("input", () => { state.around = Math.max(0.1, +mins.value || 1); updateEstimate(); });
     const epochBox = h("div", { class: "radio-group", style: { marginLeft: "22px" } });
     if (state.when === "epochs") {
       for (const name of epochNames) {
@@ -188,14 +216,25 @@ export function lfpDownloadCard(ctx) {
         epochBox.append(h("label", {}, cb, name.replaceAll("_", " "), h("span", { class: "muted" }, ` · ${fmtDur(epochTotal.get(name))}`)));
       }
     }
-    const from = h("input", { type: "text", placeholder: "from 10:00", value: state.from, style: { width: "90px" } });
-    const to = h("input", { type: "text", placeholder: "to 25:00", value: state.to, style: { width: "90px" } });
-    from.addEventListener("input", () => { state.from = from.value; updateEstimate(); });
-    to.addEventListener("input", () => { state.to = to.value; updateEstimate(); });
+    const from = h("input", { type: "text", placeholder: "from", value: state.from, style: { width: "70px" }, "aria-label": "From" });
+    const to = h("input", { type: "text", placeholder: "to", value: state.to, style: { width: "70px" }, "aria-label": "To" });
+    // what the typed times mean, in clock time, so a wrong unit shows at once
+    const rangeNote = h("div", { class: "muted range-note" });
+    const showRange = () => {
+      const a = parseTime(state.from, state.unit), b = parseTime(state.to, state.unit);
+      if (!state.from.trim() && !state.to.trim()) rangeNote.textContent = `Times from the start of the session (0:00 to ${clock(D)}). Type a number in the unit chosen, or a time like 12:30.`;
+      else if (a == null || b == null) rangeNote.textContent = "Type both times: a number, or a time like 12:30 (min:s) or 1:02:30.";
+      else if (b <= a) rangeNote.textContent = `${clock(a)} to ${clock(b)}: the end must come after the start.`;
+      else rangeNote.textContent = `= ${clock(Math.max(0, a))} to ${clock(Math.min(D, b))} of the session (${fmtDur(Math.min(D, b) - Math.max(0, a))})${b > D ? `; it ends at ${clock(D)}` : ""}`;
+    };
+    from.addEventListener("input", () => { state.from = from.value; showRange(); updateEstimate(); });
+    to.addEventListener("input", () => { state.to = to.value; showRange(); updateEstimate(); });
+    showRange();
     rows.push(h("div", { class: "section-title" }, "Time"), h("div", { class: "radio-group" },
-      radio("when", "around", "Around the cursor: ± ", h("span", {}, mins, " min")),
+      radio("when", "around", "Around the cursor: ± ", h("span", { class: "row" }, mins, unitSelect("aroundUnit", updateEstimate))),
       radio("when", "epochs", "Stimulus blocks"), epochBox,
-      radio("when", "range", "From / to ", h("span", { class: "row" }, from, to)),
+      radio("when", "range", "From / to ", h("span", { class: "row" }, from, to, unitSelect("unit", () => { showRange(); updateEstimate(); }))),
+      state.when === "range" ? rangeNote : null,
       radio("when", "all", `Whole session (${fmtDur(D)})`)));
 
     // channels
