@@ -1,0 +1,982 @@
+{
+ "root": {
+  "acronym": "root",
+  "name": "root",
+  "color": [
+   255,
+   255,
+   255
+  ],
+  "file": "997.bin"
+ },
+ "VISp": {
+  "acronym": "VISp",
+  "name": "Primary visual area",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "385.bin"
+ },
+ "VISl": {
+  "acronym": "VISl",
+  "name": "Lateral visual area",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "409.bin"
+ },
+ "VISrl": {
+  "acronym": "VISrl",
+  "name": "Rostrolateral visual area",
+  "color": [
+   0,
+   159,
+   172
+  ],
+  "file": "417.bin"
+ },
+ "VISal": {
+  "acronym": "VISal",
+  "name": "Anterolateral visual area",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "402.bin"
+ },
+ "VISpm": {
+  "acronym": "VISpm",
+  "name": "posteromedial visual area",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "533.bin"
+ },
+ "VISam": {
+  "acronym": "VISam",
+  "name": "Anteromedial visual area",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "394.bin"
+ },
+ "VISli": {
+  "acronym": "VISli",
+  "name": "Laterointermediate area",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "312782574.bin"
+ },
+ "VISpl": {
+  "acronym": "VISpl",
+  "name": "Posterolateral visual area",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "425.bin"
+ },
+ "VISpor": {
+  "acronym": "VISpor",
+  "name": "Postrhinal area",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "312782628.bin"
+ },
+ "VISa": {
+  "acronym": "VISa",
+  "name": "Anterior area",
+  "color": [
+   0,
+   159,
+   172
+  ],
+  "file": "312782546.bin"
+ },
+ "VIS": {
+  "acronym": "VIS",
+  "name": "Visual areas",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "669.bin"
+ },
+ "CA1": {
+  "acronym": "CA1",
+  "name": "Field CA1",
+  "color": [
+   126,
+   208,
+   75
+  ],
+  "file": "382.bin"
+ },
+ "CA2": {
+  "acronym": "CA2",
+  "name": "Field CA2",
+  "color": [
+   126,
+   208,
+   75
+  ],
+  "file": "423.bin"
+ },
+ "CA3": {
+  "acronym": "CA3",
+  "name": "Field CA3",
+  "color": [
+   126,
+   208,
+   75
+  ],
+  "file": "463.bin"
+ },
+ "DG": {
+  "acronym": "DG",
+  "name": "Dentate gyrus",
+  "color": [
+   126,
+   208,
+   75
+  ],
+  "file": "726.bin"
+ },
+ "SUB": {
+  "acronym": "SUB",
+  "name": "Subiculum",
+  "color": [
+   79,
+   194,
+   68
+  ],
+  "file": "502.bin"
+ },
+ "ProS": {
+  "acronym": "ProS",
+  "name": "Prosubiculum",
+  "color": [
+   88,
+   186,
+   72
+  ],
+  "file": "484682470.bin"
+ },
+ "POST": {
+  "acronym": "POST",
+  "name": "Postsubiculum",
+  "color": [
+   72,
+   200,
+   60
+  ],
+  "file": "1037.bin"
+ },
+ "PRE": {
+  "acronym": "PRE",
+  "name": "Presubiculum",
+  "color": [
+   89,
+   185,
+   71
+  ],
+  "file": "1084.bin"
+ },
+ "PAR": {
+  "acronym": "PAR",
+  "name": "Parasubiculum",
+  "color": [
+   114,
+   213,
+   105
+  ],
+  "file": "843.bin"
+ },
+ "HPF": {
+  "acronym": "HPF",
+  "name": "Hippocampal formation",
+  "color": [
+   126,
+   208,
+   75
+  ],
+  "file": "1089.bin"
+ },
+ "ENTl": {
+  "acronym": "ENTl",
+  "name": "Entorhinal area, lateral part",
+  "color": [
+   50,
+   184,
+   37
+  ],
+  "file": "918.bin"
+ },
+ "ENTm": {
+  "acronym": "ENTm",
+  "name": "Entorhinal area, medial part, dorsal zone",
+  "color": [
+   50,
+   184,
+   37
+  ],
+  "file": "926.bin"
+ },
+ "LGd": {
+  "acronym": "LGd",
+  "name": "Dorsal part of the lateral geniculate complex",
+  "color": [
+   255,
+   128,
+   132
+  ],
+  "file": "170.bin"
+ },
+ "LGv": {
+  "acronym": "LGv",
+  "name": "Ventral part of the lateral geniculate complex",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "178.bin"
+ },
+ "LP": {
+  "acronym": "LP",
+  "name": "Lateral posterior nucleus of the thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "218.bin"
+ },
+ "PO": {
+  "acronym": "PO",
+  "name": "Posterior complex of the thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "1020.bin"
+ },
+ "POL": {
+  "acronym": "POL",
+  "name": "Posterior limiting nucleus of the thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "1029.bin"
+ },
+ "LD": {
+  "acronym": "LD",
+  "name": "Lateral dorsal nucleus of thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "155.bin"
+ },
+ "LH": {
+  "acronym": "LH",
+  "name": "Lateral habenula",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "186.bin"
+ },
+ "MGd": {
+  "acronym": "MGd",
+  "name": "Medial geniculate complex, dorsal part",
+  "color": [
+   255,
+   128,
+   132
+  ],
+  "file": "1072.bin"
+ },
+ "MGv": {
+  "acronym": "MGv",
+  "name": "Medial geniculate complex, ventral part",
+  "color": [
+   255,
+   128,
+   132
+  ],
+  "file": "1079.bin"
+ },
+ "MGm": {
+  "acronym": "MGm",
+  "name": "Medial geniculate complex, medial part",
+  "color": [
+   255,
+   128,
+   132
+  ],
+  "file": "1088.bin"
+ },
+ "SGN": {
+  "acronym": "SGN",
+  "name": "Suprageniculate nucleus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "325.bin"
+ },
+ "Eth": {
+  "acronym": "Eth",
+  "name": "Ethmoid nucleus of the thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "560581551.bin"
+ },
+ "IGL": {
+  "acronym": "IGL",
+  "name": "Intergeniculate leaflet of the lateral geniculate complex",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "27.bin"
+ },
+ "IntG": {
+  "acronym": "IntG",
+  "name": "Intermediate geniculate nucleus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "563807439.bin"
+ },
+ "VPM": {
+  "acronym": "VPM",
+  "name": "Ventral posteromedial nucleus of the thalamus",
+  "color": [
+   255,
+   128,
+   132
+  ],
+  "file": "733.bin"
+ },
+ "VPL": {
+  "acronym": "VPL",
+  "name": "Ventral posterolateral nucleus of the thalamus",
+  "color": [
+   255,
+   128,
+   132
+  ],
+  "file": "718.bin"
+ },
+ "RT": {
+  "acronym": "RT",
+  "name": "Reticular nucleus of the thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "262.bin"
+ },
+ "PF": {
+  "acronym": "PF",
+  "name": "Parafascicular nucleus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "930.bin"
+ },
+ "CL": {
+  "acronym": "CL",
+  "name": "Central lateral nucleus of the thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "575.bin"
+ },
+ "CM": {
+  "acronym": "CM",
+  "name": "Central medial nucleus of the thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "599.bin"
+ },
+ "MD": {
+  "acronym": "MD",
+  "name": "Mediodorsal nucleus of thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "362.bin"
+ },
+ "PVT": {
+  "acronym": "PVT",
+  "name": "Paraventricular nucleus of the thalamus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "149.bin"
+ },
+ "RE": {
+  "acronym": "RE",
+  "name": "Nucleus of reuniens",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "181.bin"
+ },
+ "TH": {
+  "acronym": "TH",
+  "name": "Thalamus",
+  "color": [
+   255,
+   112,
+   128
+  ],
+  "file": "549.bin"
+ },
+ "SPFp": {
+  "acronym": "SPFp",
+  "name": "Subparafascicular nucleus, parvicellular part",
+  "color": [
+   255,
+   128,
+   132
+  ],
+  "file": "422.bin"
+ },
+ "APN": {
+  "acronym": "APN",
+  "name": "Anterior pretectal nucleus",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "215.bin"
+ },
+ "MB": {
+  "acronym": "MB",
+  "name": "Midbrain",
+  "color": [
+   255,
+   100,
+   255
+  ],
+  "file": "313.bin"
+ },
+ "SCig": {
+  "acronym": "SCig",
+  "name": "Superior colliculus, motor related, intermediate gray layer",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "10.bin"
+ },
+ "SCiw": {
+  "acronym": "SCiw",
+  "name": "Superior colliculus, motor related, intermediate white layer",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "17.bin"
+ },
+ "SCop": {
+  "acronym": "SCop",
+  "name": "Superior colliculus, optic layer",
+  "color": [
+   255,
+   122,
+   255
+  ],
+  "file": "851.bin"
+ },
+ "SCsg": {
+  "acronym": "SCsg",
+  "name": "Superior colliculus, superficial gray layer",
+  "color": [
+   255,
+   122,
+   255
+  ],
+  "file": "842.bin"
+ },
+ "SCzo": {
+  "acronym": "SCzo",
+  "name": "Superior colliculus, zonal layer",
+  "color": [
+   255,
+   122,
+   255
+  ],
+  "file": "834.bin"
+ },
+ "SCdg": {
+  "acronym": "SCdg",
+  "name": "Superior colliculus, motor related, deep gray layer",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "26.bin"
+ },
+ "SCdw": {
+  "acronym": "SCdw",
+  "name": "Superior colliculus, motor related, deep white layer",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "42.bin"
+ },
+ "NOT": {
+  "acronym": "NOT",
+  "name": "Nucleus of the optic tract",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "628.bin"
+ },
+ "OP": {
+  "acronym": "OP",
+  "name": "Olivary pretectal nucleus",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "706.bin"
+ },
+ "PPT": {
+  "acronym": "PPT",
+  "name": "Posterior pretectal nucleus",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "1061.bin"
+ },
+ "MRN": {
+  "acronym": "MRN",
+  "name": "Midbrain reticular nucleus",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "128.bin"
+ },
+ "NB": {
+  "acronym": "NB",
+  "name": "Nucleus of the brachium of the inferior colliculus",
+  "color": [
+   255,
+   122,
+   255
+  ],
+  "file": "580.bin"
+ },
+ "PIL": {
+  "acronym": "PIL",
+  "name": "Posterior intralaminar thalamic nucleus",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "560581563.bin"
+ },
+ "ZI": {
+  "acronym": "ZI",
+  "name": "Zona incerta",
+  "color": [
+   242,
+   72,
+   59
+  ],
+  "file": "797.bin"
+ },
+ "HY": {
+  "acronym": "HY",
+  "name": "Hypothalamus",
+  "color": [
+   230,
+   68,
+   56
+  ],
+  "file": "1097.bin"
+ },
+ "SNr": {
+  "acronym": "SNr",
+  "name": "Substantia nigra, reticular part",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "381.bin"
+ },
+ "SNc": {
+  "acronym": "SNc",
+  "name": "Substantia nigra, compact part",
+  "color": [
+   255,
+   166,
+   255
+  ],
+  "file": "374.bin"
+ },
+ "VTA": {
+  "acronym": "VTA",
+  "name": "Ventral tegmental area",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "749.bin"
+ },
+ "PAG": {
+  "acronym": "PAG",
+  "name": "Periaqueductal gray",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "795.bin"
+ },
+ "RPF": {
+  "acronym": "RPF",
+  "name": "Retroparafascicular nucleus",
+  "color": [
+   255,
+   144,
+   255
+  ],
+  "file": "549009203.bin"
+ },
+ "ACAd": {
+  "acronym": "ACAd",
+  "name": "Anterior cingulate area, dorsal part",
+  "color": [
+   64,
+   166,
+   102
+  ],
+  "file": "39.bin"
+ },
+ "ACAv": {
+  "acronym": "ACAv",
+  "name": "Anterior cingulate area, ventral part",
+  "color": [
+   64,
+   166,
+   102
+  ],
+  "file": "48.bin"
+ },
+ "MOs": {
+  "acronym": "MOs",
+  "name": "Secondary motor area",
+  "color": [
+   31,
+   157,
+   90
+  ],
+  "file": "993.bin"
+ },
+ "MOp": {
+  "acronym": "MOp",
+  "name": "Primary motor area",
+  "color": [
+   31,
+   157,
+   90
+  ],
+  "file": "985.bin"
+ },
+ "SSp-bfd": {
+  "acronym": "SSp-bfd",
+  "name": "Primary somatosensory area, barrel field",
+  "color": [
+   24,
+   128,
+   100
+  ],
+  "file": "329.bin"
+ },
+ "SSp-tr": {
+  "acronym": "SSp-tr",
+  "name": "Primary somatosensory area, trunk",
+  "color": [
+   24,
+   128,
+   100
+  ],
+  "file": "361.bin"
+ },
+ "SSp-ll": {
+  "acronym": "SSp-ll",
+  "name": "Primary somatosensory area, lower limb",
+  "color": [
+   24,
+   128,
+   100
+  ],
+  "file": "337.bin"
+ },
+ "SSs": {
+  "acronym": "SSs",
+  "name": "Supplemental somatosensory area",
+  "color": [
+   24,
+   128,
+   100
+  ],
+  "file": "378.bin"
+ },
+ "RSPagl": {
+  "acronym": "RSPagl",
+  "name": "Retrosplenial area, lateral agranular part",
+  "color": [
+   26,
+   166,
+   152
+  ],
+  "file": "894.bin"
+ },
+ "RSPd": {
+  "acronym": "RSPd",
+  "name": "Retrosplenial area, dorsal part",
+  "color": [
+   26,
+   166,
+   152
+  ],
+  "file": "879.bin"
+ },
+ "RSPv": {
+  "acronym": "RSPv",
+  "name": "Retrosplenial area, ventral part",
+  "color": [
+   26,
+   166,
+   152
+  ],
+  "file": "886.bin"
+ },
+ "ORBl": {
+  "acronym": "ORBl",
+  "name": "Orbital area, lateral part",
+  "color": [
+   36,
+   138,
+   94
+  ],
+  "file": "723.bin"
+ },
+ "ORBm": {
+  "acronym": "ORBm",
+  "name": "Orbital area, medial part",
+  "color": [
+   36,
+   138,
+   94
+  ],
+  "file": "731.bin"
+ },
+ "PL": {
+  "acronym": "PL",
+  "name": "Prelimbic area",
+  "color": [
+   47,
+   168,
+   80
+  ],
+  "file": "972.bin"
+ },
+ "ILA": {
+  "acronym": "ILA",
+  "name": "Infralimbic area",
+  "color": [
+   89,
+   179,
+   99
+  ],
+  "file": "44.bin"
+ },
+ "AUDp": {
+  "acronym": "AUDp",
+  "name": "Primary auditory area",
+  "color": [
+   1,
+   147,
+   153
+  ],
+  "file": "1002.bin"
+ },
+ "AUDd": {
+  "acronym": "AUDd",
+  "name": "Dorsal auditory area",
+  "color": [
+   1,
+   147,
+   153
+  ],
+  "file": "1011.bin"
+ },
+ "AUDv": {
+  "acronym": "AUDv",
+  "name": "Ventral auditory area",
+  "color": [
+   1,
+   147,
+   153
+  ],
+  "file": "1018.bin"
+ },
+ "TEa": {
+  "acronym": "TEa",
+  "name": "Temporal association areas",
+  "color": [
+   21,
+   176,
+   179
+  ],
+  "file": "541.bin"
+ },
+ "ECT": {
+  "acronym": "ECT",
+  "name": "Ectorhinal area",
+  "color": [
+   13,
+   159,
+   145
+  ],
+  "file": "895.bin"
+ },
+ "PERI": {
+  "acronym": "PERI",
+  "name": "Perirhinal area",
+  "color": [
+   14,
+   150,
+   132
+  ],
+  "file": "922.bin"
+ },
+ "CP": {
+  "acronym": "CP",
+  "name": "Caudoputamen",
+  "color": [
+   152,
+   214,
+   249
+  ],
+  "file": "672.bin"
+ },
+ "LS": {
+  "acronym": "LS",
+  "name": "Lateral septal nucleus",
+  "color": [
+   144,
+   203,
+   237
+  ],
+  "file": "242.bin"
+ },
+ "ACB": {
+  "acronym": "ACB",
+  "name": "Nucleus accumbens",
+  "color": [
+   128,
+   205,
+   248
+  ],
+  "file": "56.bin"
+ },
+ "OT": {
+  "acronym": "OT",
+  "name": "Olfactory tubercle",
+  "color": [
+   128,
+   205,
+   248
+  ],
+  "file": "754.bin"
+ },
+ "BST": {
+  "acronym": "BST",
+  "name": "Bed nuclei of the stria terminalis",
+  "color": [
+   179,
+   192,
+   223
+  ],
+  "file": "351.bin"
+ },
+ "GPe": {
+  "acronym": "GPe",
+  "name": "Globus pallidus, external segment",
+  "color": [
+   133,
+   153,
+   204
+  ],
+  "file": "1022.bin"
+ }
+}

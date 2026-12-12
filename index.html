@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brain Probe Visualizer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%234cc2ff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="vendor/uplot/uPlot.min.css">
+  <link rel="stylesheet" href="vendor/dockview/dockview.css">
+  <link rel="stylesheet" href="css/app.css?v=f7913d66e1">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/addons/",
+        "uplot": "./vendor/uplot/uPlot.esm.js",
+        "dockview-core": "./vendor/dockview/dockview-core.min.mjs"
+      }
+    }
+  </script>
+  <script>window.goatcounter = { no_onload: true };</script>
+  <script data-goatcounter="https://brainprobe.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+</head>
+<body class="no-session">
+  <header class="topbar">
+    <button class="btn icon ghost" id="btn-sidebar" title="Show / hide the side panel" aria-label="Show or hide the side panel" aria-expanded="true">&#9776;</button>
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span>Brain Probe Visualizer</span>
+    </div>
+    <label class="ds-pick" title="Which public dataset to browse">
+      <span class="ds-label">Dataset</span>
+      <select id="dataset-select" aria-label="Dataset"></select>
+    </label>
+    <div class="session-title" id="session-title"><span class="st-main">No session open</span></div>
+    <div class="top-actions">
+      <div class="menu-wrap">
+        <button class="btn ghost" id="btn-windows" aria-haspopup="menu" aria-expanded="false" title="Show, hide and arrange the windows">Windows &#9662;</button>
+        <div class="menu windows-menu" id="windows-menu" role="menu" hidden></div>
+      </div>
+      <div class="menu-wrap">
+        <button class="btn ghost" id="btn-presets" aria-haspopup="menu" aria-expanded="false" title="Save or load a view (camera, channels, settings) as a file">Presets &#9662;</button>
+        <div class="menu" id="presets-menu" role="menu" hidden>
+          <button class="menu-item" role="menuitem" id="btn-preset-save">Save this view to a file</button>
+          <label class="menu-item" role="menuitem">Load a view from a file<input type="file" id="preset-file" accept=".json,application/json" hidden></label>
+        </div>
+      </div>
+      <button class="btn" id="btn-settings" aria-expanded="false" aria-controls="settings">Settings</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <nav class="tabs" role="tablist" aria-orientation="vertical">
+        <button class="tab active" data-tab="sessions" title="Datasets' sessions: open one, see what the mouse does and the parts of the session">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Sessions</span></button>
+        <button class="tab" data-tab="channels" title="Which channels are shown in 3D and in the traces">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18"/><circle cx="12" cy="7" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="17" r="1.6"/><path d="M8 3h8"/></svg><span>Channels</span></button>
+        <button class="tab" data-tab="bookmarks" title="Moments you bookmarked">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10v18l-5-4-5 4z"/></svg><span>Bookmarks</span></button>
+        <button class="tab" data-tab="cache" title="Files kept on this device: sizes, delete">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/></svg><span>Cache</span></button>
+      </nav>
+      <div class="tab-bodies">
+        <section class="tab-body active" id="tab-sessions"></section>
+        <section class="tab-body" id="tab-channels"></section>
+        <section class="tab-body" id="tab-bookmarks"></section>
+        <section class="tab-body" id="tab-cache"></section>
+      </div>
+    </aside>
+
+    <main class="dock" id="dock" aria-label="Windows"></main>
+  </div>
+
+  <!-- the windows' contents; moved into the dock at start -->
+  <div id="dock-parts" hidden>
+      <section class="view3d" id="view3d">
+        <div class="overlay top-left view-bar" role="group" aria-label="Camera">
+          <span class="bar-label">View</span>
+          <div class="seg small">
+            <button data-cam="iso" class="active" title="Free 3D view (drag to turn, scroll to zoom)">3D</button>
+            <button data-cam="top">Top</button>
+            <button data-cam="side">Side</button>
+            <button data-cam="front">Front</button>
+            <button data-cam="probe" title="Look down the probe you clicked (or the first one)">Along probe</button>
+          </div>
+        </div>
+        <div class="overlay top-right view-bar" role="group" aria-label="Windows over the 3D view">
+          <span class="bar-label">Show</span>
+          <button class="toggle" id="btn-stim" title="Show / hide what was on the mouse's screen">Stimulus</button>
+          <button class="toggle" id="btn-behav" title="Show / hide the mouse's pupil, running and licks">Behaviour</button>
+          <button class="toggle" id="btn-python" title="Analyse this session with Python, in the browser" hidden>Python</button>
+        </div>
+        <div class="overlay bottom-left legend" id="legend"></div>
+        <div class="overlay bottom-right probe-legend" id="probe-legend"></div>
+        <div class="tooltip" id="tooltip" hidden></div>
+        <div class="pick-menu" id="pick-menu" hidden></div>
+        <div class="loading-card" id="loading" hidden></div>
+        <div class="empty-state" id="empty3d">
+          <h2>Pick a session to start</h2>
+          <p>Choose a dataset at the top, then click a session in the <b>Sessions</b> tab. It opens after
+            reading the session's info (a few MB); then you choose what else to download. The <b>Demo</b>
+            dataset works offline.</p>
+        </div>
+      </section>
+      <section class="traces" id="traces">
+        <div class="traces-head">
+          <button class="btn small ghost" id="btn-spectro" title="Show the frequencies of each LFP channel over time (finds ripples too)">Spectrogram</button>
+        </div>
+        <canvas class="trace-ruler" id="trace-ruler" hidden></canvas>
+        <div class="trace-rows" id="trace-rows"></div>
+      </section>
+
+  <footer class="timeline-bar" id="timeline-part">
+    <div class="transport">
+      <button class="btn icon" id="btn-prev" title="Previous event">&#9664;&#9664;</button>
+      <button class="btn icon primary" id="btn-play" title="Play / pause (space)">&#9654;</button>
+      <button class="btn icon" id="btn-next" title="Next event">&#9654;&#9654;</button>
+      <select id="jump-kind" title="What the arrows jump to"></select>
+      <select id="speed" title="Playback speed">
+        <option value="0.05">0.05×</option>
+        <option value="0.1">0.1×</option>
+        <option value="0.25">0.25×</option>
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+        <option value="5">5×</option>
+      </select>
+      <span class="nav-group">
+        <button class="btn small" data-step="-10" title="Back 10 s">&minus;10 s</button>
+        <button class="btn small" data-step="-1" title="Back 1 s">&minus;1 s</button>
+        <input id="goto" type="text" inputmode="decimal" placeholder="go to: 125.5 or 2:05" title="Type a time and press Enter (seconds, or minutes:seconds)">
+        <button class="btn small" data-step="1" title="Forward 1 s">+1 s</button>
+        <button class="btn small" data-step="10" title="Forward 10 s">+10 s</button>
+      </span>
+      <button class="btn" id="btn-bookmark" title="Bookmark this moment (B)">+ Bookmark</button>
+      <span class="clock-wrap"><span class="phase" id="phase-chip" hidden></span><span class="clock" id="clock">0.000 s</span></span>
+    </div>
+    <div class="timeline-wrap"><canvas id="timeline" aria-label="Session timeline: click or drag to move, scroll to zoom"></canvas></div>
+  </footer>
+  <div class="side-window" id="stim-body"></div>
+  <div class="side-window" id="behav-body"></div>
+  </div>
+
+  <aside class="settings" id="settings" hidden>
+    <div class="settings-head">
+      <h2>Settings</h2>
+      <button class="btn ghost" id="btn-settings-close" aria-label="Close settings">Close</button>
+    </div>
+    <div id="settings-body"></div>
+  </aside>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script type="module" src="js/main.js?v=f7913d66e1"></script>
+</body>
+</html>

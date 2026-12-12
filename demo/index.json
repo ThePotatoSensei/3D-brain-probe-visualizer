@@ -1,0 +1,42 @@
+[
+ {
+  "id": "1001",
+  "label": "Demo \u00b7 passive viewing",
+  "session_type": "flashes + static gratings",
+  "genotype": "synthetic",
+  "areas": [
+   "CA1",
+   "CTX",
+   "DG",
+   "HPF",
+   "LGd",
+   "LP",
+   "TH",
+   "VISl",
+   "VISp"
+  ],
+  "n_probes": 3,
+  "n_units": 145,
+  "duration": 600.0
+ },
+ {
+  "id": "1002",
+  "label": "Demo \u00b7 change detection task",
+  "session_type": "image change detection",
+  "genotype": "synthetic",
+  "areas": [
+   "CA1",
+   "CTX",
+   "DG",
+   "HPF",
+   "LGd",
+   "LP",
+   "TH",
+   "VISl",
+   "VISp"
+  ],
+  "n_probes": 3,
+  "n_units": 120,
+  "duration": 600.0
+ }
+]

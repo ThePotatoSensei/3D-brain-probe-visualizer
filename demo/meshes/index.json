@@ -1,0 +1,72 @@
+{
+ "root": {
+  "acronym": "root",
+  "name": "Brain (demo shape)",
+  "color": [
+   170,
+   170,
+   170
+  ],
+  "file": "root.bin"
+ },
+ "VISp": {
+  "acronym": "VISp",
+  "name": "VISp",
+  "color": [
+   8,
+   133,
+   140
+  ],
+  "file": "VISp.bin"
+ },
+ "VISl": {
+  "acronym": "VISl",
+  "name": "VISl",
+  "color": [
+   40,
+   160,
+   170
+  ],
+  "file": "VISl.bin"
+ },
+ "CA1": {
+  "acronym": "CA1",
+  "name": "CA1",
+  "color": [
+   126,
+   208,
+   75
+  ],
+  "file": "CA1.bin"
+ },
+ "DG": {
+  "acronym": "DG",
+  "name": "DG",
+  "color": [
+   102,
+   168,
+   61
+  ],
+  "file": "DG.bin"
+ },
+ "LGd": {
+  "acronym": "LGd",
+  "name": "LGd",
+  "color": [
+   255,
+   144,
+   159
+  ],
+  "file": "LGd.bin"
+ },
+ "LP": {
+  "acronym": "LP",
+  "name": "LP",
+  "color": [
+   255,
+   112,
+   128
+  ],
+  "file": "LP.bin"
+ }
+}
